@@ -493,17 +493,31 @@ def upload_video_to_cloudinary(video_bytes: bytes, public_id: str) -> str:
 # ─────────────────────────────────────────
 # 5. META GRAPH API (CAROUSEL & REELS)
 # ─────────────────────────────────────────
+IG_TIMEOUT = 60
+IG_MAX_RETRIES = 4
+
+def _ig_request(method: str, endpoint: str, **kwargs) -> dict:
+    url = f"{IG_API_BASE}{endpoint}"
+    for attempt in range(IG_MAX_RETRIES):
+        try:
+            resp = requests.request(method, url, timeout=IG_TIMEOUT, **kwargs)
+            resp.raise_for_status()
+            data = resp.json()
+            if "error" in data: raise RuntimeError(f"Meta API error: {data['error']}")
+            return data
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
+            if attempt == IG_MAX_RETRIES - 1:
+                raise
+            wait = 3 * (2 ** attempt)
+            print(f"    Graph API {method} {endpoint} failed ({e.__class__.__name__}); "
+                  f"retry {attempt + 1}/{IG_MAX_RETRIES - 1} in {wait}s...")
+            time.sleep(wait)
+
 def _ig_get(endpoint: str, params: dict) -> dict:
-    resp = requests.get(f"{IG_API_BASE}{endpoint}", params=params, timeout=30)
-    data = resp.json()
-    if "error" in data: raise RuntimeError(f"Meta API error: {data['error']}")
-    return data
+    return _ig_request("GET", endpoint, params=params)
 
 def _ig_post(endpoint: str, payload: dict) -> dict:
-    resp = requests.post(f"{IG_API_BASE}{endpoint}", data=payload, timeout=30)
-    data = resp.json()
-    if "error" in data: raise RuntimeError(f"Meta API error: {data['error']}")
-    return data
+    return _ig_request("POST", endpoint, data=payload)
 
 def wait_for_media_container(creation_id: str, timeout: int = 120) -> None:
     print(f"    Waiting for container {creation_id}...")
