@@ -2,8 +2,8 @@ import unittest
 
 import numpy as np
 
-from evaluation_metrics import calculate_price_metrics
-from evaluation_metrics import calculate_return_metrics
+from Final_Analysis import calculate_price_metrics
+from Final_Analysis import calculate_return_metrics
 
 
 class EvaluationMetricsTests(unittest.TestCase):

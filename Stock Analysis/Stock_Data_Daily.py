@@ -1,3 +1,40 @@
+import sys
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+NSE_CLOSED_DATES = {
+    # NSE capital-market holidays from circular NSE/CMTR/71775 (2026).
+    date(2026, 1, 26), date(2026, 3, 3), date(2026, 3, 26), date(2026, 3, 31),
+    date(2026, 4, 3), date(2026, 4, 14), date(2026, 5, 1), date(2026, 5, 28),
+    date(2026, 6, 26), date(2026, 9, 14), date(2026, 10, 2), date(2026, 10, 20),
+    date(2026, 11, 10), date(2026, 11, 24), date(2026, 12, 25),
+    # NSE capital-market holidays from circular NSE/CMTR/78111 (2027).
+    date(2027, 1, 26), date(2027, 3, 10), date(2027, 3, 22), date(2027, 3, 26),
+    date(2027, 4, 14), date(2027, 4, 15), date(2027, 4, 19), date(2027, 5, 17),
+    date(2027, 6, 16), date(2027, 10, 29),
+}
+
+
+def is_trading_day(day: date) -> bool:
+    return day.weekday() < 5 and day not in NSE_CLOSED_DATES
+
+
+def next_trading_day(day: date) -> date:
+    candidate = day + timedelta(days=1)
+    while not is_trading_day(candidate):
+        candidate += timedelta(days=1)
+    return candidate
+
+
+if len(sys.argv) > 1 and sys.argv[1] in {"--calendar-check", "--next-trading-day"}:
+    command = sys.argv[1]
+    requested_day = date.fromisoformat(sys.argv[2]) if len(sys.argv) > 2 else datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    if command == "--calendar-check":
+        print(str(is_trading_day(requested_day)).lower())
+    else:
+        print(next_trading_day(requested_day).isoformat())
+    raise SystemExit(0)
+
 from dotenv import load_dotenv, find_dotenv
 from db_config import get_database_url
 import os
@@ -6,9 +43,6 @@ import pandas as pd
 from sqlalchemy import create_engine, text
 import time
 import gc
-from datetime import datetime
-from zoneinfo import ZoneInfo
-from market_calendar import is_trading_day
 
 load_dotenv(find_dotenv())
 

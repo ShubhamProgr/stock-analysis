@@ -1,4 +1,7 @@
 import os
+import subprocess
+import sys
+from pathlib import Path
 import unittest
 from datetime import date
 from unittest.mock import patch
@@ -7,9 +10,8 @@ import numpy as np
 import pandas as pd
 
 from db_config import get_database_url
-from market_calendar import is_trading_day, next_trading_day
-from portfolio_costs import round_trip
-from pooled_model_experiment import build_panel, run_date_grouped_experiment
+from simulate_portfolio import round_trip
+from run_pooled_model_experiment import build_panel, run_date_grouped_experiment
 
 
 class PlanFeatureTests(unittest.TestCase):
@@ -19,9 +21,14 @@ class PlanFeatureTests(unittest.TestCase):
                 get_database_url()
 
     def test_nse_2027_holiday_and_next_trading_day(self):
-        self.assertFalse(is_trading_day(date(2027, 1, 26)))
-        self.assertEqual(next_trading_day(date(2027, 1, 25)), date(2027, 1, 27))
-        self.assertEqual(next_trading_day(date(2027, 3, 25)), date(2027, 3, 29))
+        calendar_script = Path(__file__).with_name("Stock_Data_Daily.py")
+        def calendar(command, day):
+            return subprocess.check_output(
+                [sys.executable, str(calendar_script), command, day], text=True
+            ).strip()
+        self.assertEqual(calendar("--calendar-check", "2027-01-26"), "false")
+        self.assertEqual(calendar("--next-trading-day", "2027-01-25"), "2027-01-27")
+        self.assertEqual(calendar("--next-trading-day", "2027-03-25"), "2027-03-29")
 
     def test_delivery_costs_are_itemized_and_net_less_than_gross(self):
         trade = round_trip(500, 100, 102)

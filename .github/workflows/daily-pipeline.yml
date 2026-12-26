@@ -30,7 +30,7 @@ jobs:
 
       - name: Check NSE trading calendar
         id: market
-        run: echo "open=$(python \"Stock Analysis/market_calendar.py\")" >> "$GITHUB_OUTPUT"
+        run: echo "open=$(python \"Stock Analysis/Stock_Data_Daily.py\" --calendar-check)" >> "$GITHUB_OUTPUT"
 
       - name: Install Dependencies
         if: steps.market.outputs.open == 'true'
