@@ -1,4 +1,5 @@
 from dotenv import load_dotenv, find_dotenv
+from db_config import get_database_url
 import os
 import yfinance as yf
 import pandas as pd
@@ -8,20 +9,7 @@ import gc
 
 load_dotenv(find_dotenv())
 
-DATABASE_URL = os.getenv("DATABASE_URL")
-if not DATABASE_URL:
-    supabase_host = os.getenv("SUPABASE_DB_HOST")
-    supabase_port = os.getenv("SUPABASE_DB_PORT", "5432")
-    supabase_name = os.getenv("SUPABASE_DB_NAME", "postgres")
-    supabase_user = os.getenv("SUPABASE_DB_USER", "postgres")
-    supabase_password = os.getenv("SUPABASE_DB_PASSWORD")
-    supabase_sslmode = os.getenv("SUPABASE_DB_SSLMODE", "require")
-    if not all([supabase_host, supabase_password]):
-        raise RuntimeError("Set DATABASE_URL or SUPABASE_DB_* environment variables")
-    DATABASE_URL = (
-        f"postgresql+psycopg2://{supabase_user}:{supabase_password}"
-        f"@{supabase_host}:{supabase_port}/{supabase_name}?sslmode={supabase_sslmode}"
-    )
+DATABASE_URL = get_database_url()
 
 tickers = [
     'RELIANCE.NS', 'TCS.NS', 'INFY.NS', 'HDFCBANK.NS', 'ICICIBANK.NS',
@@ -29,18 +17,18 @@ tickers = [
     'BHARTIARTL.NS', 'ASIANPAINT.NS', 'BAJFINANCE.NS', 'BAJAJFINSV.NS', 'HINDUNILVR.NS',
     'MARUTI.NS', 'NESTLEIND.NS', 'NTPC.NS', 'ONGC.NS', 'POWERGRID.NS',
     'TITAN.NS', 'ULTRACEMCO.NS', 'WIPRO.NS', 'TECHM.NS', 'SUNPHARMA.NS',
-    'ADANIENT.NS', 'DIVISLAB.NS', 'EICHERMOT.NS', 'APOLLOHOSP.NS', 'GRASIM.NS',
+    'ADANIENT.NS', 'DIVISLAB.NS', 'EICHERMOT.NS', 'APOLLOHOSP.NS', 'GRASIM.NS', 'LTM.NS',
     'JSWSTEEL.NS', 'TATASTEEL.NS', 'DRREDDY.NS', 'HEROMOTOCO.NS', 'CIPLA.NS',
     'COALINDIA.NS', 'HDFCLIFE.NS', 'HINDALCO.NS', 'INDUSINDBK.NS', 'BAJAJ-AUTO.NS',
     'BRITANNIA.NS', 'SBILIFE.NS', 'UPL.NS', 'AXISBANK.NS', 'SHREECEM.NS',
     'TATACONSUM.NS', 'M&M.NS', 'HAL.NS', 'DLF.NS', 'ABB.NS', 'ADANIGREEN.NS',
     'ADANIPOWER.NS', 'ADANIPORTS.NS', 'AMBUJACEM.NS', 'BAJAJHLDNG.NS', 'BANKBARODA.NS',
     'BPCL.NS', 'BOSCHLTD.NS', 'CANBK.NS', 'ACC.NS', 'DMART.NS', 'BANDHANBNK.NS', 'BIOCON.NS',
-    'CHOLAFIN.NS', 'COLPAL.NS', 'GAIL.NS', 'GODREJCP.NS', 'ICICIGI.NS', 'ICICIPRULI.NS',
+    'CHOLAFIN.NS', 'COLPAL.NS', 'GAIL.NS', 'GODREJCP.NS', 'ICICIGI.NS', 'ICICILIFE.NS',
     'INDHOTEL.NS', 'INDUSTOWER.NS', 'NAUKRI.NS', 'INDIGO.NS', 'LICI.NS', 'MARICO.NS',
     'MPHASIS.NS', 'MUTHOOTFIN.NS', 'PAYTM.NS', 'PIIND.NS', 'PIDILITIND.NS', 'SBICARD.NS',
-    'SRF.NS', 'MOTHERSON.NS', 'SIEMENS.NS', 'TATAPOWER.NS', 'TORNTPHARM.NS', 'MCDOWELL-N.NS',
-    'VEDL.NS', 'ZOMATO.NS', 'PETRONET.NS', 'PGHH.NS', 'POLYCAB.NS', 'ICICISENSX.NS', 'HAVELLS.NS',
+    'SRF.NS', 'MOTHERSON.NS', 'SIEMENS.NS', 'TATAPOWER.NS', 'TORNTPHARM.NS', 'UNITDSPR.NS',
+    'VEDL.NS', 'ETERNAL.NS', 'PETRONET.NS', 'PGHH.NS', 'POLYCAB.NS', 'HAVELLS.NS',
     'CONCOR.NS', 'IRCTC.NS', 'TRENT.NS', 'TVSMOTOR.NS', 'JUBLFOOD.NS'
 ]
 

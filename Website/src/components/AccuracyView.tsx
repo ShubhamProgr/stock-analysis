@@ -216,6 +216,76 @@ export default function AccuracyView({ onSelectTicker }: Props) {
         </div>
       </section>
 
+      <div className="card" style={{ marginBottom: 16 }}>
+        <div className="cardHead">
+          <div className="cardTitle">Model vs No-change Baseline</div>
+          <span className="viewSubtitle">
+            {data.comparison.sampleSize} shared predictions
+            {data.comparison.startDate && data.comparison.endDate
+              ? ` · ${data.comparison.startDate} to ${data.comparison.endDate}`
+              : ""}
+          </span>
+        </div>
+        <div className="cardBody">
+          <p className="sub" style={{ margin: "0 0 12px" }}>
+            The no-change baseline assumes the next closing price will equal the latest available closing price.
+            Compare the ML model with this baseline to assess whether it adds predictive value.
+          </p>
+          <table className="marketTable">
+            <thead><tr><th>Metric</th><th>ML model</th><th>No-change baseline</th><th>Comparison</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>MAE (₹)</td>
+                <td className="mono">{fmtMoney(data.comparison.model.mae)}</td>
+                <td className="mono">{fmtMoney(data.comparison.baseline.mae)}</td>
+                <td>{data.comparison.model.mae <= data.comparison.baseline.mae ? "Model better" : "Model worse"}</td>
+              </tr>
+              <tr>
+                <td>RMSE (₹)</td>
+                <td className="mono">{fmtMoney(data.comparison.model.rmse)}</td>
+                <td className="mono">{fmtMoney(data.comparison.baseline.rmse)}</td>
+                <td>{data.comparison.model.rmse <= data.comparison.baseline.rmse ? "Model better" : "Model worse"}</td>
+              </tr>
+              <tr>
+                <td>Mean per-stock R²</td>
+                <td className="mono">{data.comparison.model.r2.toFixed(3)}</td>
+                <td className="mono">{data.comparison.baseline.r2.toFixed(3)}</td>
+                <td>{data.comparison.model.r2 >= data.comparison.baseline.r2 ? "Model better" : "Model worse"}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div className="card" style={{ marginBottom: 16 }}>
+        <div className="cardHead"><div className="cardTitle">Return-based signal checks</div></div>
+        <div className="cardBody">
+          <p className="sub" style={{ margin: "0 0 12px" }}>
+            Returns are measured from the last available close to the next trading close. Raw price R² mainly reflects price persistence.
+          </p>
+          <table className="marketTable">
+            <thead><tr><th>Metric</th><th>Model</th><th>Reference</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>Directional accuracy</td>
+                <td className="mono">{data.returnMetrics.directionalAccuracyPct.toFixed(1)}%</td>
+                <td className="mono">{data.returnMetrics.coinFlipAccuracyPct.toFixed(1)}% coin-flip</td>
+              </tr>
+              <tr>
+                <td>Return R²</td>
+                <td className="mono">{data.returnMetrics.returnR2.toFixed(3)}</td>
+                <td className="mono">0.000 mean-return baseline</td>
+              </tr>
+              <tr>
+                <td>Top-5 vs universe mean return</td>
+                <td className="mono">{data.returnMetrics.top5UniverseSpreadPct >= 0 ? "+" : ""}{data.returnMetrics.top5UniverseSpreadPct.toFixed(3)}%</td>
+                <td>{data.returnMetrics.sampleSize} shared predictions</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       {/* Rolling MAPE chart */}
       <div className="card" style={{ marginBottom: 16 }}>
         <div className="cardHead">

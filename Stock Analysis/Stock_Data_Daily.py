@@ -1,27 +1,22 @@
 from dotenv import load_dotenv, find_dotenv
+from db_config import get_database_url
 import os
 import yfinance as yf
 import pandas as pd
 from sqlalchemy import create_engine, text
 import time
 import gc
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from market_calendar import is_trading_day
 
 load_dotenv(find_dotenv())
 
-DATABASE_URL = os.getenv("DATABASE_URL")
-if not DATABASE_URL:
-    supabase_host = os.getenv("SUPABASE_DB_HOST")
-    supabase_port = os.getenv("SUPABASE_DB_PORT", "5432")
-    supabase_name = os.getenv("SUPABASE_DB_NAME", "postgres")
-    supabase_user = os.getenv("SUPABASE_DB_USER", "postgres")
-    supabase_password = os.getenv("SUPABASE_DB_PASSWORD")
-    supabase_sslmode = os.getenv("SUPABASE_DB_SSLMODE", "require")
-    if not all([supabase_host, supabase_password]):
-        raise RuntimeError("Set DATABASE_URL or SUPABASE_DB_* environment variables")
-    DATABASE_URL = (
-        f"postgresql+psycopg2://{supabase_user}:{supabase_password}"
-        f"@{supabase_host}:{supabase_port}/{supabase_name}?sslmode={supabase_sslmode}"
-    )
+if not is_trading_day(datetime.now(ZoneInfo("Asia/Kolkata")).date()):
+    print("NSE is closed today; skipping daily stock ingestion.")
+    raise SystemExit(0)
+
+DATABASE_URL = get_database_url()
 
 tickers = [
     'RELIANCE.NS', 'TCS.NS', 'INFY.NS', 'HDFCBANK.NS', 'ICICIBANK.NS',
@@ -29,18 +24,18 @@ tickers = [
     'BHARTIARTL.NS', 'ASIANPAINT.NS', 'BAJFINANCE.NS', 'BAJAJFINSV.NS', 'HINDUNILVR.NS',
     'MARUTI.NS', 'NESTLEIND.NS', 'NTPC.NS', 'ONGC.NS', 'POWERGRID.NS',
     'TITAN.NS', 'ULTRACEMCO.NS', 'WIPRO.NS', 'TECHM.NS', 'SUNPHARMA.NS',
-    'ADANIENT.NS', 'DIVISLAB.NS', 'EICHERMOT.NS', 'APOLLOHOSP.NS', 'GRASIM.NS',
+    'ADANIENT.NS', 'DIVISLAB.NS', 'EICHERMOT.NS', 'APOLLOHOSP.NS', 'GRASIM.NS', 'LTM.NS',
     'JSWSTEEL.NS', 'TATASTEEL.NS', 'DRREDDY.NS', 'HEROMOTOCO.NS', 'CIPLA.NS',
     'COALINDIA.NS', 'HDFCLIFE.NS', 'HINDALCO.NS', 'INDUSINDBK.NS', 'BAJAJ-AUTO.NS',
     'BRITANNIA.NS', 'SBILIFE.NS', 'UPL.NS', 'AXISBANK.NS', 'SHREECEM.NS',
     'TATACONSUM.NS', 'M&M.NS', 'HAL.NS', 'DLF.NS', 'ABB.NS', 'ADANIGREEN.NS',
     'ADANIPOWER.NS', 'ADANIPORTS.NS', 'AMBUJACEM.NS', 'BAJAJHLDNG.NS', 'BANKBARODA.NS',
     'BPCL.NS', 'BOSCHLTD.NS', 'CANBK.NS', 'ACC.NS', 'DMART.NS', 'BANDHANBNK.NS', 'BIOCON.NS',
-    'CHOLAFIN.NS', 'COLPAL.NS', 'GAIL.NS', 'GODREJCP.NS', 'ICICIGI.NS', 'ICICIPRULI.NS',
+    'CHOLAFIN.NS', 'COLPAL.NS', 'GAIL.NS', 'GODREJCP.NS', 'ICICIGI.NS', 'ICICILIFE.NS',
     'INDHOTEL.NS', 'INDUSTOWER.NS', 'NAUKRI.NS', 'INDIGO.NS', 'LICI.NS', 'MARICO.NS',
     'MPHASIS.NS', 'MUTHOOTFIN.NS', 'PAYTM.NS', 'PIIND.NS', 'PIDILITIND.NS', 'SBICARD.NS',
-    'SRF.NS', 'MOTHERSON.NS', 'SIEMENS.NS', 'TATAPOWER.NS', 'TORNTPHARM.NS', 'MCDOWELL-N.NS',
-    'VEDL.NS', 'ZOMATO.NS', 'PETRONET.NS', 'PGHH.NS', 'POLYCAB.NS', 'ICICISENSX.NS', 'HAVELLS.NS',
+    'SRF.NS', 'MOTHERSON.NS', 'SIEMENS.NS', 'TATAPOWER.NS', 'TORNTPHARM.NS', 'UNITDSPR.NS',
+    'VEDL.NS', 'ETERNAL.NS', 'PETRONET.NS', 'PGHH.NS', 'POLYCAB.NS', 'HAVELLS.NS',
     'CONCOR.NS', 'IRCTC.NS', 'TRENT.NS', 'TVSMOTOR.NS', 'JUBLFOOD.NS'
 ]
 
@@ -57,6 +52,15 @@ with engine.begin() as conn:
             "Close" DOUBLE PRECISION,
             "Volume" BIGINT,
             PRIMARY KEY ("Ticker", "Date")
+        )
+    """))
+    conn.execute(text("""
+        CREATE TABLE IF NOT EXISTS ticker_ingestion_status (
+            ticker TEXT PRIMARY KEY,
+            last_check_date DATE NOT NULL,
+            consecutive_failures INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT,
+            alert_emitted BOOLEAN NOT NULL DEFAULT FALSE
         )
     """))
 
@@ -82,6 +86,7 @@ def download_with_retry(ticker, period='5d', max_retries=3, initial_wait=2):
                 return None
 
 all_data_list = []
+ticker_statuses = []
 
 print(f"Starting data download for {len(tickers)} tickers...")
 for ticker in tickers:
@@ -90,6 +95,7 @@ for ticker in tickers:
     data = download_with_retry(ticker, period='5d')
 
     if data is None or data.empty:
+        ticker_statuses.append((ticker, False))
         continue
 
     if isinstance(data.columns, pd.MultiIndex):
@@ -104,6 +110,7 @@ for ticker in tickers:
     data = data[[col for col in keep_cols if col in data.columns]]
 
     all_data_list.append(data)
+    ticker_statuses.append((ticker, True))
     print(f"Downloaded {ticker}")
 
 if all_data_list:
@@ -141,3 +148,32 @@ if all_data_list:
     gc.collect()
 else:
     print("No data collected to upload.")
+
+with engine.begin() as conn:
+    for ticker, succeeded in ticker_statuses:
+        result = conn.execute(text("""
+            INSERT INTO ticker_ingestion_status
+                (ticker, last_check_date, consecutive_failures, last_error, alert_emitted)
+            VALUES (:ticker, CURRENT_DATE, :failures, :error, FALSE)
+            ON CONFLICT (ticker) DO UPDATE SET
+                consecutive_failures = CASE
+                    WHEN EXCLUDED.consecutive_failures = 0 THEN 0
+                    WHEN ticker_ingestion_status.last_check_date = CURRENT_DATE
+                        THEN ticker_ingestion_status.consecutive_failures
+                    ELSE ticker_ingestion_status.consecutive_failures + 1
+                END,
+                last_check_date = CURRENT_DATE,
+                last_error = EXCLUDED.last_error,
+                alert_emitted = CASE WHEN EXCLUDED.consecutive_failures = 0
+                    THEN FALSE ELSE ticker_ingestion_status.alert_emitted END
+            RETURNING consecutive_failures, alert_emitted
+        """), {
+            "ticker": ticker,
+            "failures": 0 if succeeded else 1,
+            "error": None if succeeded else "No usable market data after retries",
+        }).one()
+        if result.consecutive_failures >= 3 and not result.alert_emitted:
+            print(f"ALERT: {ticker} has returned no usable data for {result.consecutive_failures} consecutive trading days.")
+            conn.execute(text("""
+                UPDATE ticker_ingestion_status SET alert_emitted = TRUE WHERE ticker = :ticker
+            """), {"ticker": ticker})

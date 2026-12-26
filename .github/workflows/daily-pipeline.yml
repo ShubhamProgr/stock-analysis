@@ -2,7 +2,7 @@ name: Daily Stock Pipeline
 
 on:
   schedule:
-    - cron: '0 12 * * 0-4'
+    - cron: '0 12 * * 1-5'
   
   workflow_dispatch:
 
@@ -11,6 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     
     env:
+      APP_ENV: prod
+      ALLOW_PROD_DESTRUCTIVE_SQL: YES
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       GNEWS_API_KEY: ${{ secrets.GNEWS_API_KEY }}
       NEWS_FILE: "data/News.xlsx" 
@@ -26,29 +28,47 @@ jobs:
           python-version: '3.10'
           cache: 'pip'
 
+      - name: Check NSE trading calendar
+        id: market
+        run: echo "open=$(python \"Stock Analysis/market_calendar.py\")" >> "$GITHUB_OUTPUT"
+
       - name: Install Dependencies
+        if: steps.market.outputs.open == 'true'
         run: pip install -r requirements.txt
 
       - name: Create Data Folder
+        if: steps.market.outputs.open == 'true'
         run: mkdir -p data
 
       - name: 1. Extract Latest News
+        if: steps.market.outputs.open == 'true'
         run: python "Stock Analysis/News_Extractor.py"
 
       - name: 2. Analyze Sentiment (FinBERT)
+        if: steps.market.outputs.open == 'true'
         run: python "Stock Analysis/Sentiment_Analyzer.py"
 
       - name: 3. Fetch Daily Stock Data
+        if: steps.market.outputs.open == 'true'
         run: python "Stock Analysis/Stock_Data_Daily.py"
 
       - name: 4. Run ML Predictions
+        if: steps.market.outputs.open == 'true'
         run: python "Stock Analysis/Final_Analysis.py"
 
+      - name: 4a. Run pooled volatility experiment
+        if: steps.market.outputs.open == 'true'
+        run: python "Stock Analysis/run_pooled_model_experiment.py"
+
       - name: 5. Reconcile Actual vs Predicted
+        if: steps.market.outputs.open == 'true'
         run: python "Stock Analysis/Actual_vs_Prediction.py"
 
       - name: 6. Run paper portfolio simulation
+        if: steps.market.outputs.open == 'true'
         env:
+          APP_ENV: prod
+          ALLOW_PROD_DESTRUCTIVE_SQL: YES
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           PAPER_INITIAL_CASH: '1000'
           PAPER_ALLOCATIONS: '500,200,100,100,100'
@@ -57,6 +77,7 @@ jobs:
           python "Stock Analysis/simulate_portfolio.py" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: 7. Generate and Email Report
+        if: steps.market.outputs.open == 'true'
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           BREVO_LOGIN: ${{ secrets.BREVO_LOGIN }}
@@ -67,6 +88,7 @@ jobs:
           python "Stock Analysis/Reports.py"
 
       - name: 8. Post Daily Predictions to Instagram
+        if: steps.market.outputs.open == 'true'
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}

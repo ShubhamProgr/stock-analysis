@@ -1,8 +1,10 @@
 from dotenv import load_dotenv, find_dotenv
+from db_config import get_database_url
 import os
 import pandas as pd
 import numpy as np
 import re
+import hashlib
 from datetime import datetime
 from sqlalchemy import create_engine, text
 from transformers import BertTokenizer, BertForSequenceClassification, pipeline
@@ -13,20 +15,7 @@ load_dotenv(find_dotenv())
 input_file = os.getenv("NEWS_FILE")
 SENTIMENT_OUTPUT_FILE = os.getenv("SENTIMENT_OUTPUT_FILE")
 
-DATABASE_URL = os.getenv("DATABASE_URL")
-if not DATABASE_URL:
-    supabase_host = os.getenv("SUPABASE_DB_HOST")
-    supabase_port = os.getenv("SUPABASE_DB_PORT", "5432")
-    supabase_name = os.getenv("SUPABASE_DB_NAME", "postgres")
-    supabase_user = os.getenv("SUPABASE_DB_USER", "postgres")
-    supabase_password = os.getenv("SUPABASE_DB_PASSWORD")
-    supabase_sslmode = os.getenv("SUPABASE_DB_SSLMODE", "require")
-    if not all([supabase_host, supabase_password]):
-        raise RuntimeError("Set DATABASE_URL or SUPABASE_DB_* environment variables")
-    DATABASE_URL = (
-        f"postgresql+psycopg2://{supabase_user}:{supabase_password}"
-        f"@{supabase_host}:{supabase_port}/{supabase_name}?sslmode={supabase_sslmode}"
-    )
+DATABASE_URL = get_database_url()
 
 # Company to Ticker mapping
 COMPANY_TICKERS = {
@@ -81,21 +70,30 @@ COMPANY_TICKERS = {
     "titan": "TITAN.NS",
     "adani ports": "ADANIPORTS.NS",
     "cholamandalam": "CHOLAFIN.NS",
+    "chola finance": "CHOLAFIN.NS",
     "colgate": "COLPAL.NS",
     "godrej consumer": "GODREJCP.NS",
     "icici lombard": "ICICIGI.NS",
-    "icici prudential": "ICICIPRULI.NS",
+    "icici general": "ICICIGI.NS",
+    "icici prudential": "ICICILIFE.NS",
+    "icici life": "ICICILIFE.NS",
     "indian hotels": "INDHOTEL.NS",
+    "indigo": "INDIGO.NS",
     "indus towers": "INDUSTOWER.NS",
     "info edge": "NAUKRI.NS",
+    "naukri": "NAUKRI.NS",
     "lic": "LICI.NS",
-    "ltimindtree": "LTIM.NS",
-    "ltim": "LTIM.NS",
+    "lici": "LICI.NS",
+    "ltimindtree": "LTM.NS",
+    "ltim": "LTM.NS",
+    "ltm": "LTM.NS",
     "pg hygiene": "PGHH.NS",
     "abb": "ABB.NS",
     "adani green": "ADANIGREEN.NS",
+    "adani green energy": "ADANIGREEN.NS",
     "adani power": "ADANIPOWER.NS",
     "ambuja cement": "AMBUJACEM.NS",
+    "ambuja cements": "AMBUJACEM.NS",
     "bajaj holdings": "BAJAJHLDNG.NS",
     "bank of baroda": "BANKBARODA.NS",
     "bosch": "BOSCHLTD.NS",
@@ -112,14 +110,17 @@ COMPANY_TICKERS = {
     "pi industries": "PIIND.NS",
     "pidilite": "PIDILITIND.NS",
     "sbi cards": "SBICARD.NS",
+    "sbi card": "SBICARD.NS",
     "srf": "SRF.NS",
     "motherson": "MOTHERSON.NS",
+    "motherson sumi": "MOTHERSON.NS",
     "siemens": "SIEMENS.NS",
     "tata power": "TATAPOWER.NS",
     "torrent pharma": "TORNTPHARM.NS",
-    "united spirits": "MCDOWELL-N.NS",
+    "united spirits": "UNITDSPR.NS",
     "vedanta": "VEDL.NS",
-    "zomato": "ZOMATO.NS",
+    "zomato": "ETERNAL.NS",
+    "eternal": "ETERNAL.NS",
     "petronet": "PETRONET.NS",
     "polycab": "POLYCAB.NS",
     "havells": "HAVELLS.NS",
@@ -128,9 +129,9 @@ COMPANY_TICKERS = {
     "trent": "TRENT.NS",
     "tvs motor": "TVSMOTOR.NS",
     "jubilant food": "JUBLFOOD.NS",
+    "jubilant foodworks": "JUBLFOOD.NS",
     "hal": "HAL.NS",
     "dlf": "DLF.NS",
-    "icici sensex": "ICICISENSX.NS"
 }
 
 # ==================== Helper Functions ====================
@@ -220,7 +221,7 @@ def run_sentiment_analysis():
         engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 
         with engine.connect() as conn:
-            df = pd.read_sql('SELECT "Company", "Content", "PublicationDate" FROM "News"', conn)
+            df = pd.read_sql('SELECT "Company", "Content", "PublicationDate", "PublicationTimestamp", "Source", "Link", "CollectedAt" FROM "News"', conn)
 
         if df.empty:
             raise ValueError(" No news data found in the 'News' table!")
@@ -269,9 +270,14 @@ def run_sentiment_analysis():
                 "Company": company,
                 "Ticker": ticker,
                 "Date": article_date,
+                "PublishedAt": row.get("PublicationTimestamp") or pub_date,
                 "Sentiment": label,
                 "Raw_Confidence": confidence,
                 "Signed_Score": net_score,
+                "Content": content,
+                "Source": row.get("Source"),
+                "Link": row.get("Link"),
+                "CollectedAt": row.get("CollectedAt"),
             })
 
             if (idx + 1) % 25 == 0 or (idx + 1) == len(df):
@@ -391,9 +397,55 @@ def run_sentiment_analysis():
                     PRIMARY KEY ("Ticker", "Date")
                 )
             """))
+            conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS company_sentiment_article_history (
+                    "Article_Key" TEXT PRIMARY KEY,
+                    "Company" TEXT,
+                    "Ticker" TEXT,
+                    "Article_Link" TEXT,
+                    "Source" TEXT,
+                    "Published_At" TIMESTAMPTZ,
+                    "Collected_At" TIMESTAMPTZ,
+                    "Scored_At" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    "Sentiment" TEXT NOT NULL,
+                    "Score" DOUBLE PRECISION NOT NULL
+                )
+            """))
+            conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS company_daily_sentiment_history (
+                    "Ticker" TEXT NOT NULL,
+                    "Date" DATE NOT NULL,
+                    "Recorded_At" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    "Sentiment" TEXT NOT NULL,
+                    "Score" DOUBLE PRECISION NOT NULL,
+                    "Article_Count" INTEGER NOT NULL,
+                    PRIMARY KEY ("Ticker", "Date", "Recorded_At")
+                )
+            """))
 
-            # Clear old data and re-insert to stay in sync with the News table
-            conn.execute(text("DELETE FROM company_daily_sentiments"))
+            insert_article_history = text("""
+                INSERT INTO company_sentiment_article_history
+                    ("Article_Key", "Company", "Ticker", "Article_Link", "Source",
+                    "Published_At", "Collected_At", "Sentiment", "Score")
+                VALUES (:article_key, :company, :ticker, :link, :source,
+                        :published_at, :collected_at, :sentiment, :score)
+                ON CONFLICT ("Article_Key") DO NOTHING
+            """)
+            for row in article_results:
+                article_key = hashlib.sha256(
+                    (str(row.get("Link") or "") + "|" + str(row["Company"]) + "|" + str(row["PublishedAt"]) + "|" + row["Content"]).encode("utf-8")
+                ).hexdigest()
+                conn.execute(insert_article_history, {
+                    "article_key": article_key,
+                    "company": row["Company"],
+                    "ticker": row["Ticker"],
+                    "link": row.get("Link"),
+                    "source": row.get("Source"),
+                    "published_at": row["PublishedAt"],
+                    "collected_at": row.get("CollectedAt"),
+                    "sentiment": row["Sentiment"],
+                    "score": row["Signed_Score"],
+                })
 
             insert_daily = text("""
                 INSERT INTO company_daily_sentiments
@@ -414,6 +466,16 @@ def run_sentiment_analysis():
             for row in daily_sentiments:
                 if row["Ticker"] is None:
                     continue
+                conn.execute(text("""
+                    INSERT INTO company_daily_sentiment_history
+                        ("Ticker", "Date", "Sentiment", "Score", "Article_Count")
+                    VALUES (:ticker, :date, :sentiment, :score, :article_count)
+                    ON CONFLICT DO NOTHING
+                """), {
+                    "ticker": row["Ticker"], "date": row["Date"],
+                    "sentiment": row["Sentiment"], "score": row["Score"],
+                    "article_count": row["Article_Count"],
+                })
                 conn.execute(insert_daily, {
                     "company": row["Company"],
                     "ticker": row["Ticker"],

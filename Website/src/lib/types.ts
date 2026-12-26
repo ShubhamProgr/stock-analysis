@@ -247,6 +247,21 @@ export type AccuracyData = {
     avgError: number;
     rmse?: number;
   };
+  comparison: {
+    sampleSize: number;
+    startDate: string | null;
+    endDate: string | null;
+    model: { mae: number; rmse: number; r2: number };
+    baseline: { mae: number; rmse: number; r2: number };
+  };
+  returnMetrics: {
+    sampleSize: number;
+    directionalAccuracyPct: number;
+    coinFlipAccuracyPct: number;
+    returnR2: number;
+    meanReturnBaselineR2: number;
+    top5UniverseSpreadPct: number;
+  };
   perTicker: AccuracyRow[];
   timeSeries: AccuracyTimeSeries[];
 };

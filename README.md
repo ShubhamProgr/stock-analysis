@@ -95,7 +95,7 @@ This platform continuously monitors **Nifty 50+ Indian equities**, fuses financi
 - **Daily Reports** � Formatted summary images auto-published to Instagram
 - **Cloudinary CDN** � Image assets managed and delivered via Cloudinary
 
-The scheduled pipeline runs at 17:30 IST from Sunday through Thursday. The
+The scheduled pipeline runs at 17:30 IST from Monday through Friday. The
 Sunday run uses Friday's completed market data to generate Monday's prediction;
 the Monday-through-Thursday runs generate predictions for Tuesday through
 Friday. There is intentionally no Friday run because the next market session
@@ -156,6 +156,9 @@ Create a `.env` file at the project root:
 ```env
 # Database � Supabase or self-hosted Postgres
 DATABASE_URL=postgresql+psycopg2://user:password@host:5432/dbname
+# Local scripts default to an isolated development database.
+APP_ENV=dev
+DATABASE_URL_DEV=postgresql+psycopg2://user:password@host:5432/stock_analysis_dev
 # OR use individual Supabase vars:
 SUPABASE_DB_HOST=
 SUPABASE_DB_PORT=5432
@@ -178,7 +181,11 @@ INSTAGRAM_ACCESS_TOKEN=
 INSTAGRAM_ACCOUNT_ID=
 ```
 
-For GitHub Actions, add `DATABASE_URL` under **Settings ? Secrets and variables ? Actions ? New repository secret**. The paper simulation does not need Paytm Money credentials. It uses `PAPER_INITIAL_CASH=1000` and `PAPER_ALLOCATIONS=500,200,100,100,100`. Its scheduled run is 12:00 UTC (17:30 India time), Sunday through Thursday. Paper simulation data is stored in two tables: `paper_simulation_holdings` has one row per ticker for each investment date, and `paper_simulation_daily_totals` stores the date, simulation day, total value, and `profit_loss`. Cash is derived from total value and the holdings snapshot, so it is not duplicated in the daily table. The email includes the current simulation day and the Day 0 through latest-day value history. On the first run after upgrading, existing paper records are copied into these two tables before the old paper-only state tables are retired.
+For GitHub Actions, add `DATABASE_URL` under **Settings ? Secrets and variables ? Actions ? New repository secret**. The paper simulation does not need Paytm Money credentials. It uses `PAPER_INITIAL_CASH=1000` and `PAPER_ALLOCATIONS=500,200,100,100,100`. Its scheduled run is 12:00 UTC (17:30 India time), Monday through Friday. Paper simulation data is stored in two tables: `paper_simulation_holdings` has one row per ticker for each investment date, and `paper_simulation_daily_totals` stores the date, simulation day, total value, and `profit_loss`. Cash is derived from total value and the holdings snapshot, so it is not duplicated in the daily table. The email includes the current simulation day and the Day 0 through latest-day value history. On the first run after upgrading, existing paper records are copied into these two tables before the old paper-only state tables are retired.
+
+Python scripts use `APP_ENV=dev` by default and require `DATABASE_URL_DEV` (or `DATABASE_URL_TEST`); they never fall back to production credentials. Set `APP_ENV=prod` only in the deployment environment. Production scripts that execute destructive SQL also require `ALLOW_PROD_DESTRUCTIVE_SQL=YES`. Keep `.env` local, never include it when zipping or sharing the project, and share a Git checkout instead. Rotate credentials if a copy containing `.env` was exposed to an untrusted person.
+
+The paper simulation stages forecasts as `PENDING_NEXT_OPEN`, enters at the next trading session's open, and marks the round trip at that session's close. `PAPER_TRADE_MODE=intraday` is the default; brokerage, statutory charges, DP fees, and slippage can be overridden with the `PAPER_*` cost variables.
 
 ### 3. Run with Docker *(recommended)*
 

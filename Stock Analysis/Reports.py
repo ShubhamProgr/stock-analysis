@@ -6,6 +6,7 @@ from email.mime.text import MIMEText
 from email.mime.application import MIMEApplication
 from sqlalchemy import create_engine, text
 from dotenv import load_dotenv, find_dotenv
+from db_config import get_database_url
 
 # Load environment variables from a .env file if it exists (for local testing)
 load_dotenv(find_dotenv())
@@ -39,7 +40,9 @@ def load_paper_portfolio_section(engine):
             SELECT MAX(investment_date) FROM paper_simulation_holdings
         ''')).scalar()
         holdings = connection.execute(text('''
-            SELECT ticker, amount, result, profit_loss, next_day
+            SELECT ticker, amount, result, profit_loss, gross_profit_loss,
+                   net_profit_loss, buy_fees, sell_fees, slippage_cost,
+                   execution_status, next_day
             FROM paper_simulation_holdings
             WHERE investment_date = :investment_date
             ORDER BY ticker
@@ -61,12 +64,19 @@ def load_paper_portfolio_section(engine):
     )
     lines.extend(["", f"Holdings (investment date: {latest_investment_date}):"])
     if holdings:
-        lines.append("Ticker | Invested | Result | Profit/loss")
+        lines.append("Ticker | Cash budget | Result | Gross P/L | Net P/L | Fees/slippage | Status")
         for row in holdings:
             result = f"INR {float(row['result']):,.2f}" if row["result"] is not None else "Pending"
-            pnl = f"INR {float(row['profit_loss']):+,.2f}" if row["profit_loss"] is not None else "Pending"
+            gross_pnl = f"INR {float(row['gross_profit_loss']):+,.2f}" if row["gross_profit_loss"] is not None else "Pending"
+            net_pnl = f"INR {float(row['net_profit_loss']):+,.2f}" if row["net_profit_loss"] is not None else "Pending"
+            fees = (
+                float(row["buy_fees"] or 0) + float(row["sell_fees"] or 0) + float(row["slippage_cost"] or 0)
+                if row["result"] is not None else None
+            )
+            fees_text = f"INR {fees:,.2f}" if fees is not None else "Pending"
             lines.append(
-                f"{row['ticker']} | INR {float(row['amount']):,.2f} | {result} | {pnl}"
+                f"{row['ticker']} | INR {float(row['amount']):,.2f} | {result} | {gross_pnl} | "
+                f"{net_pnl} | {fees_text} | {row['execution_status']}"
             )
         pending_date = next((row["next_day"] for row in holdings if row["result"] is None), None)
         if pending_date:
@@ -77,9 +87,7 @@ def load_paper_portfolio_section(engine):
 
 def generate_and_send_report():
     # 1. Load Data from Supabase Postgres
-    db_url = os.environ.get("DATABASE_URL") 
-    if not db_url:
-        raise ValueError("DATABASE_URL not found in environment variables.")
+    db_url = get_database_url()
 
     # Create the connection engine
     engine = create_engine(db_url)

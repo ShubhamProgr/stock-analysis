@@ -817,6 +817,7 @@ export async function getAccuracyData(): Promise<AccuracyData> {
     date: string;
     predicted: string;
     actual: string;
+    current_close: string | null;
     r2_score: string | null;
   }>(`
     WITH latest_fa AS (
@@ -830,17 +831,31 @@ export async function getAccuracyData(): Promise<AccuracyData> {
            pva."Date" as date,
            pva."Predicted_Closing_Price" as predicted,
            pva."Actual_Closing_Price" as actual,
+           fa."Last_Close" as current_close,
            fa.r2_score as r2_score
     FROM prediction_vs_actual pva
     LEFT JOIN company_info ci ON pva."Ticker" = ci."Ticker"
     LEFT JOIN latest_fa fa ON pva."Ticker" = fa."Ticker"
+    LEFT JOIN final_analysis forecast
+      ON forecast."Ticker" = pva."Ticker"
+      AND forecast."Prediction_Date" = pva."Date"
     WHERE pva."Actual_Closing_Price" > 0
+      AND pva."Predicted_Closing_Price" > 0
+      AND forecast."Last_Close" > 0
     ORDER BY pva."Date" ASC
   `);
 
   if (rows.length === 0) {
     return {
       overall: { totalPredictions: 0, mape: 0, directionAccuracy: 0, avgError: 0, rmse: 0 },
+      comparison: {
+        sampleSize: 0, startDate: null, endDate: null,
+        model: { mae: 0, rmse: 0, r2: 0 }, baseline: { mae: 0, rmse: 0, r2: 0 },
+      },
+      returnMetrics: {
+        sampleSize: 0, directionalAccuracyPct: 0, coinFlipAccuracyPct: 50,
+        returnR2: 0, meanReturnBaselineR2: 0, top5UniverseSpreadPct: 0,
+      },
       perTicker: [],
       timeSeries: [],
     };
@@ -853,6 +868,11 @@ export async function getAccuracyData(): Promise<AccuracyData> {
   let totalPctError = 0;
   let totalDirectionCorrect = 0;
   let total = 0;
+  const modelErrors: number[] = [];
+  const baselineErrors: number[] = [];
+  const comparisonDates: string[] = [];
+  const comparisonByTicker = new Map<string, { actuals: number[]; modelErrors: number[]; baselineErrors: number[] }>();
+  const realizedReturns: { date: string; ticker: string; actual: number; predicted: number }[] = [];
 
   // Per-ticker aggregation
   const tickerMap = new Map<string, {
@@ -870,7 +890,8 @@ export async function getAccuracyData(): Promise<AccuracyData> {
   for (const r of rows) {
     const predicted = parseFloat(r.predicted);
     const actual = parseFloat(r.actual);
-    if (actual === 0) continue;
+    const currentClose = Number(r.current_close);
+    if (![predicted, actual, currentClose].every(Number.isFinite) || actual <= 0 || currentClose <= 0) continue;
 
     const error = predicted - actual;
     const absError = Math.abs(error);
@@ -886,6 +907,17 @@ export async function getAccuracyData(): Promise<AccuracyData> {
     totalPctError += pctError;
     if (directionCorrect) totalDirectionCorrect++;
     total++;
+    modelErrors.push(error);
+    baselineErrors.push(currentClose - actual);
+    comparisonDates.push(r.date);
+    const comparisonTicker = comparisonByTicker.get(r.ticker) ?? { actuals: [], modelErrors: [], baselineErrors: [] };
+    comparisonTicker.actuals.push(actual);
+    comparisonTicker.modelErrors.push(error);
+    comparisonTicker.baselineErrors.push(currentClose - actual);
+    comparisonByTicker.set(r.ticker, comparisonTicker);
+    const actualReturn = (actual - currentClose) / currentClose;
+    const predictedReturn = (predicted - currentClose) / currentClose;
+    realizedReturns.push({ date: r.date, ticker: r.ticker, actual: actualReturn, predicted: predictedReturn });
 
     timeSeries.push({
       date: r.date,
@@ -951,6 +983,37 @@ export async function getAccuracyData(): Promise<AccuracyData> {
 
   perTicker.sort((a, b) => a.mape - b.mape); // Best first
 
+  const r2For = (key: "modelErrors" | "baselineErrors") => {
+    const perTickerR2 = [...comparisonByTicker.values()].map(({ actuals, [key]: errors }) => {
+      if (actuals.length < 2) return 0;
+      const meanActual = actuals.reduce((sum, value) => sum + value, 0) / actuals.length;
+      const totalSquares = actuals.reduce((sum, value) => sum + (value - meanActual) ** 2, 0);
+      const residualSquares = errors.reduce((sum, error) => sum + error ** 2, 0);
+      return totalSquares > 0 ? 1 - residualSquares / totalSquares : 0;
+    });
+    return perTickerR2.length ? perTickerR2.reduce((sum, value) => sum + value, 0) / perTickerR2.length : 0;
+  };
+  const metricsFor = (errors: number[], errorKey: "modelErrors" | "baselineErrors") => ({
+    mae: errors.length ? errors.reduce((sum, error) => sum + Math.abs(error), 0) / errors.length : 0,
+    rmse: errors.length ? Math.sqrt(errors.reduce((sum, error) => sum + error ** 2, 0) / errors.length) : 0,
+    r2: r2For(errorKey),
+  });
+  const returnMean = realizedReturns.length
+    ? realizedReturns.reduce((sum, row) => sum + row.actual, 0) / realizedReturns.length
+    : 0;
+  const returnTotalSquares = realizedReturns.reduce((sum, row) => sum + (row.actual - returnMean) ** 2, 0);
+  const returnResidualSquares = realizedReturns.reduce((sum, row) => sum + (row.actual - row.predicted) ** 2, 0);
+  const dailyReturns = new Map<string, typeof realizedReturns>();
+  for (const row of realizedReturns) dailyReturns.set(row.date, [...(dailyReturns.get(row.date) ?? []), row]);
+  const top5Spreads = [...dailyReturns.values()]
+    .filter((daily) => daily.length >= 5)
+    .map((daily) => {
+      const topFive = [...daily].sort((a, b) => b.predicted - a.predicted).slice(0, 5);
+      const topFiveMean = topFive.reduce((sum, row) => sum + row.actual, 0) / topFive.length;
+      const universeMean = daily.reduce((sum, row) => sum + row.actual, 0) / daily.length;
+      return (topFiveMean - universeMean) * 100;
+    });
+
   return {
     overall: {
       totalPredictions: total,
@@ -958,6 +1021,23 @@ export async function getAccuracyData(): Promise<AccuracyData> {
       directionAccuracy: total > 0 ? (totalDirectionCorrect / total) * 100 : 0,
       avgError: total > 0 ? totalAbsError / total : 0,
       rmse: total > 0 ? Math.sqrt(totalSquaredError / total) : 0,
+    },
+    comparison: {
+      sampleSize: total,
+      startDate: comparisonDates.length ? comparisonDates[0] : null,
+      endDate: comparisonDates.length ? comparisonDates[comparisonDates.length - 1] : null,
+      model: metricsFor(modelErrors, "modelErrors"),
+      baseline: metricsFor(baselineErrors, "baselineErrors"),
+    },
+    returnMetrics: {
+      sampleSize: realizedReturns.length,
+      directionalAccuracyPct: realizedReturns.length
+        ? (realizedReturns.filter((row) => Math.sign(row.actual) === Math.sign(row.predicted)).length / realizedReturns.length) * 100
+        : 0,
+      coinFlipAccuracyPct: 50,
+      returnR2: returnTotalSquares > 0 ? 1 - returnResidualSquares / returnTotalSquares : 0,
+      meanReturnBaselineR2: 0,
+      top5UniverseSpreadPct: top5Spreads.length ? top5Spreads.reduce((sum, spread) => sum + spread, 0) / top5Spreads.length : 0,
     },
     perTicker,
     timeSeries,

@@ -4,23 +4,11 @@ import yfinance as yf
 import pandas as pd
 import numpy
 from sqlalchemy import create_engine, text
+from db_config import get_database_url
 
 load_dotenv(find_dotenv())
 
-DATABASE_URL = os.getenv("DATABASE_URL")
-if not DATABASE_URL:
-    supabase_host = os.getenv("SUPABASE_DB_HOST")
-    supabase_port = os.getenv("SUPABASE_DB_PORT", "5432")
-    supabase_name = os.getenv("SUPABASE_DB_NAME", "postgres")
-    supabase_user = os.getenv("SUPABASE_DB_USER", "postgres")
-    supabase_password = os.getenv("SUPABASE_DB_PASSWORD")
-    supabase_sslmode = os.getenv("SUPABASE_DB_SSLMODE", "require")
-    if not all([supabase_host, supabase_password]):
-        raise RuntimeError("Set DATABASE_URL or SUPABASE_DB_* environment variables")
-    DATABASE_URL = (
-        f"postgresql+psycopg2://{supabase_user}:{supabase_password}"
-        f"@{supabase_host}:{supabase_port}/{supabase_name}?sslmode={supabase_sslmode}"
-    )
+DATABASE_URL = get_database_url()
 
 table_name = "Company_Info"
 
@@ -36,15 +24,15 @@ tickers = [
     'JSWSTEEL.NS', 'TATASTEEL.NS', 'DRREDDY.NS', 'HEROMOTOCO.NS', 'CIPLA.NS',
     'COALINDIA.NS', 'HDFCLIFE.NS', 'HINDALCO.NS', 'INDUSINDBK.NS', 'BAJAJ-AUTO.NS',
     'BRITANNIA.NS', 'SBILIFE.NS', 'UPL.NS', 'AXISBANK.NS', 'SHREECEM.NS',
-    'TATACONSUM.NS', 'M&M.NS', 'HAL.NS', 'DLF.NS', 'LTIM.NS','ABB.NS', 'ADANIGREEN.NS', 'ADANIPOWER.NS', 'ADANIPORTS.NS', 'AMBUJACEM.NS',
+    'TATACONSUM.NS', 'M&M.NS', 'HAL.NS', 'DLF.NS', 'LTM.NS','ABB.NS', 'ADANIGREEN.NS', 'ADANIPOWER.NS', 'ADANIPORTS.NS', 'AMBUJACEM.NS',
     'BAJAJHLDNG.NS', 'BANKBARODA.NS', 'BPCL.NS', 'BOSCHLTD.NS', 'CANBK.NS',
     'ACC.NS', 'DMART.NS', 'BANDHANBNK.NS', 'BIOCON.NS', 'CHOLAFIN.NS',
-    'COLPAL.NS', 'GAIL.NS', 'GODREJCP.NS', 'ICICIGI.NS', 'ICICIPRULI.NS',
+    'COLPAL.NS', 'GAIL.NS', 'GODREJCP.NS', 'ICICIGI.NS', 'ICICILIFE.NS',
     'INDHOTEL.NS', 'INDUSTOWER.NS', 'NAUKRI.NS', 'INDIGO.NS', 'LICI.NS',
     'MARICO.NS', 'MPHASIS.NS', 'MUTHOOTFIN.NS', 'PAYTM.NS', 'PIIND.NS',
     'PIDILITIND.NS', 'SBICARD.NS', 'SRF.NS', 'MOTHERSON.NS', 'SIEMENS.NS',
-    'TATAPOWER.NS', 'TORNTPHARM.NS', 'MCDOWELL-N.NS', 'VEDL.NS', 'ZOMATO.NS',
-    'PETRONET.NS', 'PGHH.NS', 'POLYCAB.NS', 'ICICISENSX.NS', 'HAVELLS.NS',
+    'TATAPOWER.NS', 'TORNTPHARM.NS', 'UNITDSPR.NS', 'VEDL.NS', 'ETERNAL.NS',
+    'PETRONET.NS', 'PGHH.NS', 'POLYCAB.NS', 'HAVELLS.NS',
     'CONCOR.NS', 'IRCTC.NS', 'TRENT.NS', 'TVSMOTOR.NS', 'JUBLFOOD.NS'
 ]
 
@@ -138,7 +126,6 @@ with engine.begin() as conn:
         )
     """))
 
-delete_query = text('DELETE FROM company_info WHERE "Ticker" = :ticker')
 insert_query = text("""
 INSERT INTO company_info (
     "Ticker", "longName", "sector", "industry", "fullTimeEmployees", "marketCap",
@@ -209,7 +196,6 @@ with engine.begin() as conn:
             print("Skipping row with NULL Ticker")
             continue
 
-        conn.execute(delete_query, {"ticker": ticker})
         conn.execute(insert_query, {
             "ticker": row['Ticker'],
             "long_name": row['longName'] if pd.notna(row['longName']) else None,

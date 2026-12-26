@@ -3,29 +3,13 @@ import os
 from urllib.parse import quote_plus
 
 from sqlalchemy import create_engine, text
+from db_config import get_database_url
 
 load_dotenv(find_dotenv())
 
 
 def build_database_url() -> str:
-    database_url = os.getenv("DATABASE_URL")
-    if database_url:
-        return database_url
-
-    supabase_host = os.getenv("SUPABASE_DB_HOST")
-    supabase_port = os.getenv("SUPABASE_DB_PORT", "5432")
-    supabase_name = os.getenv("SUPABASE_DB_NAME", "postgres")
-    supabase_user = os.getenv("SUPABASE_DB_USER", "postgres")
-    supabase_password = os.getenv("SUPABASE_DB_PASSWORD")
-    supabase_sslmode = os.getenv("SUPABASE_DB_SSLMODE", "require")
-
-    if not all([supabase_host, supabase_password]):
-        raise RuntimeError("Set DATABASE_URL or SUPABASE_DB_* environment variables")
-
-    return (
-        f"postgresql+psycopg2://{quote_plus(supabase_user)}:{quote_plus(supabase_password)}"
-        f"@{supabase_host}:{supabase_port}/{supabase_name}?sslmode={supabase_sslmode}"
-    )
+    return get_database_url()
 
 
 CREATE_TABLE_QUERY = text("""

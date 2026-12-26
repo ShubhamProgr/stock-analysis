@@ -1,10 +1,13 @@
 """Run a two-table, database-backed paper portfolio simulation."""
 
 import os
+import json
 from urllib.parse import quote_plus
 
 from dotenv import find_dotenv, load_dotenv
 from sqlalchemy import create_engine, text
+from db_config import get_database_url, require_destructive_confirmation
+from portfolio_costs import round_trip
 
 load_dotenv(find_dotenv())
 
@@ -16,21 +19,7 @@ TARGET_ALLOCATIONS = tuple(
 
 
 def build_database_url() -> str:
-    database_url = os.getenv("DATABASE_URL")
-    if database_url:
-        return database_url
-    host = os.getenv("SUPABASE_DB_HOST")
-    password = os.getenv("SUPABASE_DB_PASSWORD")
-    if not host or not password:
-        raise RuntimeError("Set DATABASE_URL or SUPABASE_DB_HOST and SUPABASE_DB_PASSWORD.")
-    user = os.getenv("SUPABASE_DB_USER", "postgres")
-    port = os.getenv("SUPABASE_DB_PORT", "5432")
-    name = os.getenv("SUPABASE_DB_NAME", "postgres")
-    sslmode = os.getenv("SUPABASE_DB_SSLMODE", "require")
-    return (
-        f"postgresql+psycopg2://{quote_plus(user)}:{quote_plus(password)}"
-        f"@{host}:{port}/{name}?sslmode={sslmode}"
-    )
+    return get_database_url()
 
 
 CREATE_HOLDINGS = text('''
@@ -45,6 +34,13 @@ CREATE_HOLDINGS = text('''
         next_day DATE,
         result DOUBLE PRECISION,
         profit_loss DOUBLE PRECISION,
+        execution_status TEXT NOT NULL DEFAULT 'PENDING_NEXT_OPEN',
+        gross_profit_loss DOUBLE PRECISION,
+        net_profit_loss DOUBLE PRECISION,
+        buy_fees DOUBLE PRECISION,
+        sell_fees DOUBLE PRECISION,
+        slippage_cost DOUBLE PRECISION,
+        fee_breakdown JSONB,
         PRIMARY KEY (investment_date, ticker)
     )
 ''')
@@ -159,11 +155,13 @@ GET_LATEST_TOTAL = text('''
 GET_LATEST_HOLDING_DATE = text('''
     SELECT MAX(investment_date)
     FROM paper_simulation_holdings
-    WHERE result IS NULL
+    WHERE result IS NULL AND execution_status = 'PENDING_NEXT_OPEN'
 ''')
 
 GET_HOLDINGS = text('''
-    SELECT ticker, amount, shares, entry_price, market_value, next_day
+    SELECT ticker, amount, shares, entry_price, market_value, next_day,
+           execution_status, gross_profit_loss, net_profit_loss, buy_fees, sell_fees,
+           slippage_cost, fee_breakdown
     FROM paper_simulation_holdings
     WHERE investment_date = :investment_date
     ORDER BY ticker
@@ -175,7 +173,8 @@ NEXT_ACTUAL_DATE = text('''
     JOIN paper_simulation_holdings h ON h.ticker = sd."Ticker"
     WHERE h.investment_date = :investment_date
       AND h.result IS NULL
-      AND sd."Date" >= h.next_day
+      AND sd."Date" = h.next_day
+      AND sd."Open" > 0
       AND sd."Close" > 0
     GROUP BY sd."Date"
     HAVING COUNT(DISTINCT h.ticker) = (
@@ -186,19 +185,46 @@ NEXT_ACTUAL_DATE = text('''
     LIMIT 1
 ''')
 
+UNIVERSE_RETURN_SUMMARY = text('''
+    WITH outcomes AS (
+        SELECT fa."Ticker" AS ticker,
+               (sd."Close" / sd."Open" - 1) * 100 AS actual_return,
+               ROW_NUMBER() OVER (ORDER BY fa."Predicted_Return_Pct" DESC, fa."Ticker") AS pick_rank
+        FROM final_analysis fa
+        JOIN stock_data sd ON sd."Ticker" = fa."Ticker" AND sd."Date" = fa."Prediction_Date"
+        WHERE fa."Prediction_Date" = :trading_date
+          AND fa."Predicted_Return_Pct" IS NOT NULL
+          AND sd."Open" > 0 AND sd."Close" > 0
+    )
+    SELECT COUNT(*) AS universe_count,
+           AVG(actual_return) AS universe_average_return_pct,
+           AVG(actual_return) FILTER (WHERE pick_rank <= 5) AS top5_average_return_pct
+    FROM outcomes
+''')
+
 UPDATE_HOLDING_RESULT = text('''
     UPDATE paper_simulation_holdings
     SET result = :result,
-        profit_loss = :result - amount
+        profit_loss = :net_profit_loss,
+        gross_profit_loss = :gross_profit_loss,
+        net_profit_loss = :net_profit_loss,
+        buy_fees = :buy_fees,
+        sell_fees = :sell_fees,
+        slippage_cost = :slippage_cost,
+        fee_breakdown = CAST(:fee_breakdown AS JSONB),
+        shares = :shares,
+        entry_price = :entry_price,
+        market_value = :result,
+        execution_status = 'EXECUTED'
     WHERE investment_date = :investment_date AND ticker = :ticker AND result IS NULL
 ''')
 
 UPSERT_HOLDING = text('''
     INSERT INTO paper_simulation_holdings
         (investment_date, ticker, amount, shares, entry_price, market_value,
-         next_day, result, profit_loss)
+         next_day, result, profit_loss, execution_status)
     VALUES (:investment_date, :ticker, :amount, :shares, :entry_price,
-            :market_value, :next_day, NULL, NULL)
+            :market_value, :next_day, NULL, NULL, 'PENDING_NEXT_OPEN')
     ON CONFLICT (investment_date, ticker) DO UPDATE SET
         amount = EXCLUDED.amount,
         shares = EXCLUDED.shares,
@@ -206,7 +232,14 @@ UPSERT_HOLDING = text('''
         market_value = EXCLUDED.market_value,
         next_day = EXCLUDED.next_day,
         result = NULL,
-        profit_loss = NULL
+        profit_loss = NULL,
+        execution_status = 'PENDING_NEXT_OPEN',
+        gross_profit_loss = NULL,
+        net_profit_loss = NULL,
+        buy_fees = NULL,
+        sell_fees = NULL,
+        slippage_cost = NULL,
+        fee_breakdown = NULL
 ''')
 
 UPSERT_TOTAL = text('''
@@ -234,6 +267,7 @@ def unique_top_five(rows):
 
 def migrate_to_two_tables(connection):
     """Copy existing paper data to two tables, then remove obsolete state tables."""
+    require_destructive_confirmation()
     connection.execute(CREATE_HOLDINGS)
     connection.execute(text('''
         DO $$ BEGIN
@@ -252,6 +286,16 @@ def migrate_to_two_tables(connection):
         END $$
     '''))
     connection.execute(CREATE_TOTALS)
+    for col_def in [
+        "execution_status TEXT NOT NULL DEFAULT 'LEGACY_CLOSE_ENTRY'",
+        "gross_profit_loss DOUBLE PRECISION", "net_profit_loss DOUBLE PRECISION",
+        "buy_fees DOUBLE PRECISION", "sell_fees DOUBLE PRECISION",
+        "slippage_cost DOUBLE PRECISION", "fee_breakdown JSONB",
+    ]:
+        column = col_def.split()[0]
+        connection.execute(text(
+            f"ALTER TABLE paper_simulation_holdings ADD COLUMN IF NOT EXISTS {column} {col_def[len(column) + 1:]}"
+        ))
     connection.execute(text('''
         DO $$ BEGIN
             IF EXISTS (
@@ -305,8 +349,8 @@ def run_simulation(engine):
         migrate_to_two_tables(connection)
         latest_total = connection.execute(GET_LATEST_TOTAL).mappings().first()
 
-        # Bootstrap only when no holding snapshot exists. The session's five
-        # rows use the close carried by the prediction for the upcoming date.
+        # Store forecasts as pending until the following session's opening
+        # prices are present in stock_data.
         snapshot_date = connection.execute(text(
             "SELECT MAX(investment_date) FROM paper_simulation_holdings"
         )).scalar()
@@ -320,21 +364,17 @@ def run_simulation(engine):
                 return
             invest_on = picks[0]["entry_date"]
             next_day = picks[0]["prediction_date"]
-            invested = 0.0
-            print(f"Opening five holdings for {next_day} using {invest_on} closes:")
+            print(f"Staging five holdings as PENDING_NEXT_OPEN for {next_day}:")
             for rank, row in enumerate(picks):
                 if row["entry_date"] != invest_on:
                     raise RuntimeError("The five picks do not share the same entry close date.")
                 amount = TARGET_ALLOCATIONS[rank]
-                price = float(row["entry_price"])
-                shares = amount / price
                 connection.execute(UPSERT_HOLDING, {
                     "investment_date": invest_on, "ticker": row["ticker"], "amount": amount,
-                    "shares": shares, "entry_price": price, "market_value": amount,
+                    "shares": 0, "entry_price": 0, "market_value": amount,
                     "next_day": next_day,
                 })
-                invested += amount
-                print(f"  {row['ticker']}: INR {amount:.2f} at INR {price:.2f}")
+                print(f"  {row['ticker']}: INR {amount:.2f} reserved")
             connection.execute(UPSERT_TOTAL, {
                 "trading_date": invest_on, "simulation_day": 0,
                 "total_value": INITIAL_CASH, "profit_loss": 0,
@@ -375,8 +415,8 @@ def run_simulation(engine):
                     print("Portfolio value is zero; no new holdings were opened.")
                     break
 
-                # If the next available entry close is later than the last
-                # recorded day, the account stayed in cash in between.
+                # Cash is reserved from the last recorded account value until
+                # the next session's opening prices are available.
                 if invest_on > latest_total["trading_date"]:
                     day_number = int(latest_total["simulation_day"]) + 1
                     connection.execute(UPSERT_TOTAL, {
@@ -387,17 +427,16 @@ def run_simulation(engine):
                     })
 
                 scale = min(1.0, available_cash / sum(TARGET_ALLOCATIONS))
-                print(f"Opening five holdings for {next_day} using {invest_on} closes:")
+                print(f"Staging five holdings as PENDING_NEXT_OPEN for {next_day}:")
                 for rank, row in enumerate(picks):
-                    price = float(row["entry_price"])
                     amount = TARGET_ALLOCATIONS[rank] * scale
                     connection.execute(UPSERT_HOLDING, {
                         "investment_date": invest_on, "ticker": row["ticker"],
-                        "amount": amount, "shares": amount / price,
-                        "entry_price": price, "market_value": amount,
+                        "amount": amount, "shares": 0,
+                        "entry_price": 0, "market_value": amount,
                         "next_day": next_day,
                     })
-                    print(f"  {row['ticker']}: INR {amount:.2f} at INR {price:.2f}")
+                    print(f"  {row['ticker']}: INR {amount:.2f} reserved")
                 continue
             holdings = [dict(row) for row in connection.execute(
                 GET_HOLDINGS, {"investment_date": snapshot_date}
@@ -417,13 +456,16 @@ def run_simulation(engine):
                 break
 
             close_rows = connection.execute(text('''
-                SELECT "Ticker" AS ticker, "Close" AS close_price
+                SELECT "Ticker" AS ticker, "Open" AS open_price, "Close" AS close_price
                 FROM stock_data
-                WHERE "Date" = :trading_date AND "Close" > 0
+                WHERE "Date" = :trading_date AND "Open" > 0 AND "Close" > 0
             '''), {"trading_date": actual_date}).mappings().all()
-            closes = {row["ticker"]: float(row["close_price"]) for row in close_rows}
-            if any(row["ticker"] not in closes for row in holdings):
-                print(f"Waiting: one or more held tickers lack a close for {actual_date}.")
+            prices = {
+                row["ticker"]: (float(row["open_price"]), float(row["close_price"]))
+                for row in close_rows
+            }
+            if any(row["ticker"] not in prices for row in holdings):
+                print(f"PENDING_NEXT_OPEN: one or more held tickers lack open/close prices for {actual_date}.")
                 break
 
             old_total = connection.execute(GET_LATEST_TOTAL).mappings().one()
@@ -436,24 +478,54 @@ def run_simulation(engine):
             )
             positions = {}
             for row in holdings:
-                value = row["shares"] * closes[row["ticker"]]
+                open_price, close_price = prices[row["ticker"]]
+                trade = round_trip(float(row["amount"]), open_price, close_price)
+                value = float(row["amount"]) + float(trade["net_pnl"])
                 row["market_value"] = value
                 row["result"] = value
-                row["profit_loss"] = value - row["amount"]
+                row["profit_loss"] = float(trade["net_pnl"])
+                row["gross_profit_loss"] = float(trade["gross_pnl"])
+                row["net_profit_loss"] = float(trade["net_pnl"])
                 positions[row["ticker"]] = row
                 connection.execute(UPDATE_HOLDING_RESULT, {
-                    "investment_date": snapshot_date, "ticker": row["ticker"], "result": value,
+                    "investment_date": snapshot_date,
+                    "ticker": row["ticker"],
+                    "result": value,
+                    "gross_profit_loss": float(trade["gross_pnl"]),
+                    "net_profit_loss": float(trade["net_pnl"]),
+                    "buy_fees": float(trade["fees"]["buy_total"]),
+                    "sell_fees": float(trade["fees"]["sell_total"]),
+                    "slippage_cost": float(trade["slippage_cost"]),
+                    "fee_breakdown": json.dumps(trade["fees"]),
+                    "shares": float(trade["shares"]),
+                    "entry_price": open_price,
                 })
 
             marked_total = cash + sum(p["market_value"] for p in positions.values())
+            gross_pnl_total = sum(float(row["gross_profit_loss"]) for row in holdings)
+            net_pnl_total = sum(float(row["net_profit_loss"]) for row in holdings)
+            invested_total = sum(float(row["amount"]) for row in holdings)
             day_number = int(old_total["simulation_day"]) + 1
             print(f"\nSimulation day {day_number} result for {actual_date}:")
             for row in holdings:
                 print(
                     f"  {row['ticker']}: INR {row['market_value']:.2f} "
-                    f"(P/L INR {row['profit_loss']:+.2f})"
+                    f"(gross INR {row['gross_profit_loss']:+.2f}; "
+                    f"net INR {row['profit_loss']:+.2f})"
                 )
             print(f"  Total value: INR {marked_total:.2f} (P/L INR {marked_total-float(old_total['total_value']):+.2f})")
+            print(
+                f"  Top-5 gross return: {gross_pnl_total / invested_total * 100:+.3f}% | "
+                f"net return after fees: {net_pnl_total / invested_total * 100:+.3f}%"
+            )
+            universe_summary = connection.execute(
+                UNIVERSE_RETURN_SUMMARY, {"trading_date": actual_date}
+            ).mappings().one()
+            if universe_summary["universe_count"] >= 5 and universe_summary["top5_average_return_pct"] is not None:
+                print(
+                    f"  Top-5 mean open-to-close return: {float(universe_summary['top5_average_return_pct']):+.3f}% | "
+                    f"universe mean: {float(universe_summary['universe_average_return_pct']):+.3f}%"
+                )
 
             picks = unique_top_five(connection.execute(
                 UPCOMING_PREDICTIONS, {"after_date": actual_date}
@@ -463,40 +535,23 @@ def run_simulation(engine):
                 len(picks) == 5
                 and all(row["entry_date"] == actual_date for row in picks)
             )
-            if can_rebalance:
-                selected = {row["ticker"] for row in picks}
-                for ticker in list(positions):
-                    if ticker not in selected:
-                        cash += positions.pop(ticker)["market_value"]
-                for rank, pick in enumerate(picks):
-                    ticker = pick["ticker"]
-                    if ticker in positions:
-                        continue
-                    amount = min(TARGET_ALLOCATIONS[rank], cash)
-                    if amount <= 0:
-                        continue
-                    price = float(pick["entry_price"])
-                    shares = amount / price
-                    positions[ticker] = {
-                        "ticker": ticker, "amount": amount, "shares": shares,
-                        "entry_price": price, "market_value": amount,
-                    }
-                    cash -= amount
-            else:
-                print("No complete same-close next allocation is available; keeping current holdings.")
-
             next_day = next_prediction_date if can_rebalance else None
             if next_day is not None:
-                for p in positions.values():
+                allocation_total = sum(TARGET_ALLOCATIONS)
+                print(f"Staging PENDING_NEXT_OPEN picks for {next_day}:")
+                for rank, pick in enumerate(picks):
+                    amount = marked_total * TARGET_ALLOCATIONS[rank] / allocation_total
                     connection.execute(UPSERT_HOLDING, {
-                        "investment_date": actual_date, "ticker": p["ticker"],
-                        "amount": p["amount"], "shares": p["shares"],
-                        "entry_price": p["entry_price"], "market_value": p["market_value"],
+                        "investment_date": actual_date, "ticker": pick["ticker"],
+                        "amount": amount, "shares": 0,
+                        "entry_price": 0, "market_value": amount,
                         "next_day": next_day,
                     })
+                    print(f"  {pick['ticker']}: INR {amount:.2f} reserved")
+            else:
+                print("No complete five-pick forecast is available for the next open.")
 
-            invested_value = sum(p["market_value"] for p in positions.values())
-            total_value = invested_value + cash
+            total_value = marked_total
             connection.execute(UPSERT_TOTAL, {
                 "trading_date": actual_date, "simulation_day": day_number,
                 "total_value": total_value,

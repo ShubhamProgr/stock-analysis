@@ -34,6 +34,7 @@ from zoneinfo import ZoneInfo
 from dotenv import load_dotenv, find_dotenv
 from sqlalchemy import create_engine, text
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
+from db_config import get_database_url
 
 try:
     # moviepy >= 2.0.0
@@ -63,18 +64,7 @@ IG_ACCOUNT_ID   = os.getenv("INSTAGRAM_ACCOUNT_ID", "")
 IG_API_BASE     = "https://graph.facebook.com/v21.0"
 
 # ── Database ──
-DATABASE_URL = os.getenv("DATABASE_URL")
-if not DATABASE_URL:
-    host     = os.getenv("SUPABASE_DB_HOST")
-    port     = os.getenv("SUPABASE_DB_PORT", "5432")
-    name     = os.getenv("SUPABASE_DB_NAME", "postgres")
-    user     = os.getenv("SUPABASE_DB_USER", "postgres")
-    password = os.getenv("SUPABASE_DB_PASSWORD")
-    ssl      = os.getenv("SUPABASE_DB_SSLMODE", "require")
-    DATABASE_URL = (
-        f"postgresql+psycopg2://{user}:{password}"
-        f"@{host}:{port}/{name}?sslmode={ssl}"
-    )
+DATABASE_URL = get_database_url()
 
 PREVIEW_DIR = os.path.join(os.path.dirname(__file__), "preview_slides")
 
@@ -212,6 +202,50 @@ def fetch_scorecard_data() -> list[dict]:
         })
     scorecard.sort(key=lambda x: x["ErrorPct"])
     return scorecard[:3]
+
+
+def fetch_track_record() -> dict:
+    engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(text('''
+                SELECT pva."Date" AS date, pva."Predicted_Closing_Price" AS predicted,
+                       pva."Actual_Closing_Price" AS actual, fa."Last_Close" AS current_close
+                FROM prediction_vs_actual pva
+                JOIN final_analysis fa
+                  ON fa."Ticker" = pva."Ticker" AND fa."Prediction_Date" = pva."Date"
+                WHERE pva."Actual_Closing_Price" > 0
+                  AND pva."Predicted_Closing_Price" > 0 AND fa."Last_Close" > 0
+                ORDER BY pva."Date", pva."Ticker"
+            ''')).mappings().all()
+    finally:
+        engine.dispose()
+    records = []
+    for row in rows:
+        current = float(row["current_close"])
+        records.append({
+            "date": row["date"],
+            "actual": (float(row["actual"]) - current) / current,
+            "predicted": (float(row["predicted"]) - current) / current,
+        })
+    if not records:
+        return {"count": 0}
+    direction = sum((r["actual"] > 0) == (r["predicted"] > 0) for r in records) / len(records) * 100
+    model_mae = sum(abs(r["actual"] - r["predicted"]) for r in records) / len(records) * 100
+    baseline_mae = sum(abs(r["actual"]) for r in records) / len(records) * 100
+    daily = {}
+    for row in records:
+        daily.setdefault(row["date"], []).append(row)
+    spreads = []
+    for date_rows in daily.values():
+        if len(date_rows) >= 5:
+            top = sorted(date_rows, key=lambda row: row["predicted"], reverse=True)[:5]
+            spreads.append((sum(row["actual"] for row in top) / 5 - sum(row["actual"] for row in date_rows) / len(date_rows)) * 100)
+    return {
+        "count": len(records), "directional_accuracy": direction,
+        "model_return_mae": model_mae, "baseline_return_mae": baseline_mae,
+        "top5_spread": sum(spreads) / len(spreads) if spreads else None,
+    }
 
 
 # ─────────────────────────────────────────
@@ -586,26 +620,33 @@ def publish_reel_to_instagram(video_url: str, caption: str) -> str:
 # ─────────────────────────────────────────
 # 6. CAPTION BUILDER
 # ─────────────────────────────────────────
-def build_caption(gainers: list[dict], losers: list[dict], scorecard: list[dict], prediction_date: date) -> str:
+def build_caption(gainers: list[dict], losers: list[dict], scorecard: list[dict], prediction_date: date, track_record: dict | None = None) -> str:
     g_tickers = [s["Ticker"].replace(".NS", "") for s in gainers[:3]]
     l_tickers = [s["Ticker"].replace(".NS", "") for s in losers[:3]]
+    track_record = track_record or {"count": 0}
+    if track_record["count"]:
+        spread = track_record.get("top5_spread")
+        spread_text = f"{spread:+.2f} percentage points" if spread is not None else "not available yet"
+        track_text = (
+            f"Historical check ({track_record['count']} forecasts): direction accuracy "
+            f"{track_record['directional_accuracy']:.1f}% (50% coin-flip reference); "
+            f"return MAE {track_record['model_return_mae']:.2f}% vs no-change "
+            f"{track_record['baseline_return_mae']:.2f}%; top-5 spread vs universe {spread_text}."
+        )
+    else:
+        track_text = "Historical track record is not available yet."
     
     return textwrap.dedent(f"""
-        Will Nifty break out or dump tomorrow? Our AI just flagged extreme momentum divergence 📉📈
-        
-        Our ensemble quantitative model processed millions of data points across price action, institutional flow, and news sentiment for tomorrow's session.
-        
-        🟢 Top AI Bullish Flags:
-        {', '.join(g_tickers)} are showing heavy positive momentum.
-        
-        🔴 Top AI Bearish Flags:
-        {', '.join(l_tickers)} detected negative sector rotation.
-        
-        💬 Debate: Do you agree with the model's stance on {l_tickers[0] if l_tickers else 'these tickers'} being bearish? Drop your target below 👇
-        
-        📌 Save this watchlist before tomorrow’s 9:15 AM opening bell.
-        🔗 Link in bio to test the full live screener.
-        
+        Daily model watchlist for {prediction_date:%d %b %Y}.
+
+        Highest predicted returns: {', '.join(g_tickers) or 'No picks available'}
+        Lowest predicted returns: {', '.join(l_tickers) or 'No picks available'}
+
+        These are model rankings from historical price and available sentiment data. Past performance does not predict future returns.
+
+        {track_text}
+        Educational experiment only — not financial advice.
+
         #Nifty50 #NSE #StockMarketIndia #TradingSetup #QuantitativeTrading #Fintech #IndianStocks #AlgoTrading
     """).strip()
 
@@ -622,6 +663,7 @@ def main(preview_only: bool = False, format_type: str = "carousel"):
     print("\n[1/5] Fetching data...")
     gainers, losers, prediction_date = fetch_predictions()
     scorecard = fetch_scorecard_data()
+    track_record = fetch_track_record()
     print(f"  Gainers: {len(gainers)}  |  Losers: {len(losers)}  |  Scorecard: {len(scorecard)}")
 
     print("\n[2/5] Generating slides...")
@@ -648,7 +690,7 @@ def main(preview_only: bool = False, format_type: str = "carousel"):
             base_id = f"daily_reel_{prediction_date.strftime('%Y%m%d')}_{int(time.time())}"
             video_url = upload_video_to_cloudinary(reel_bytes, base_id)
 
-            caption = build_caption(gainers, losers, scorecard, prediction_date)
+            caption = build_caption(gainers, losers, scorecard, prediction_date, track_record)
 
             print("  Publishing Reel to Instagram...")
             media_id = publish_reel_to_instagram(video_url, caption)
@@ -669,7 +711,7 @@ def main(preview_only: bool = False, format_type: str = "carousel"):
             base_id = f"daily_carousel_{prediction_date.strftime('%Y%m%d')}_{int(time.time())}"
             image_urls = upload_carousel_to_cloudinary(slides_bytes, base_id)
 
-            caption = build_caption(gainers, losers, scorecard, prediction_date)
+            caption = build_caption(gainers, losers, scorecard, prediction_date, track_record)
 
             print("  Publishing Carousel to Instagram...")
             media_id = publish_carousel_to_instagram(image_urls, caption)

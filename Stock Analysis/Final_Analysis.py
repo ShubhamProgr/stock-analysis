@@ -1,8 +1,11 @@
 from dotenv import load_dotenv, find_dotenv
-from datetime import timedelta, datetime, time
+from db_config import get_database_url
+from market_calendar import next_trading_day
+from datetime import datetime, time
 from zoneinfo import ZoneInfo
 from sklearn.model_selection import TimeSeriesSplit
-from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+from sklearn.metrics import mean_squared_error
+from evaluation_metrics import calculate_price_metrics, calculate_return_metrics
 import os
 
 load_dotenv(find_dotenv())
@@ -24,20 +27,7 @@ warnings.filterwarnings("ignore")
 
 load_dotenv()
 
-DATABASE_URL = os.getenv("DATABASE_URL")
-if not DATABASE_URL:
-    supabase_host = os.getenv("SUPABASE_DB_HOST")
-    supabase_port = os.getenv("SUPABASE_DB_PORT", "5432")
-    supabase_name = os.getenv("SUPABASE_DB_NAME", "postgres")
-    supabase_user = os.getenv("SUPABASE_DB_USER", "postgres")
-    supabase_password = os.getenv("SUPABASE_DB_PASSWORD")
-    supabase_sslmode = os.getenv("SUPABASE_DB_SSLMODE", "require")
-    if not all([supabase_host, supabase_password]):
-        raise RuntimeError("Set DATABASE_URL or SUPABASE_DB_* environment variables")
-    DATABASE_URL = (
-        f"postgresql+psycopg2://{supabase_user}:{supabase_password}"
-        f"@{supabase_host}:{supabase_port}/{supabase_name}?sslmode={supabase_sslmode}"
-    )
+DATABASE_URL = get_database_url()
 
 engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 
@@ -57,49 +47,24 @@ ticker_to_company = {
     'BAJAJ-AUTO.NS': 'bajaj auto', 'BRITANNIA.NS': 'britannia', 'SBILIFE.NS': 'sbi life',
     'UPL.NS': 'upl', 'AXISBANK.NS': 'axis bank', 'SHREECEM.NS': 'shree cement',
     'TATACONSUM.NS': 'tata consumer', 'M&M.NS': 'mahindra', 'HAL.NS': 'hal', 'DLF.NS': 'dlf',
-    'LTIM.NS': 'ltim', 'ABB.NS': 'abb', 'ADANIGREEN.NS': 'adani green energy',
+    'LTM.NS': 'ltm', 'ABB.NS': 'abb', 'ADANIGREEN.NS': 'adani green energy',
     'ADANIPOWER.NS': 'adani power', 'ADANIPORTS.NS': 'adani ports', 'AMBUJACEM.NS': 'ambuja cements',
     'BAJAJHLDNG.NS': 'bajaj holdings', 'BANKBARODA.NS': 'bank of baroda', 'BPCL.NS': 'bpcl',
     'BOSCHLTD.NS': 'bosch', 'CANBK.NS': 'canara bank', 'ACC.NS': 'acc', 'DMART.NS': 'dmart',
     'BANDHANBNK.NS': 'bandhan bank', 'BIOCON.NS': 'biocon', 'CHOLAFIN.NS': 'chola finance',
     'COLPAL.NS': 'colgate', 'GAIL.NS': 'gail', 'GODREJCP.NS': 'godrej consumer',
-    'ICICIGI.NS': 'icici general', 'ICICIPRULI.NS': 'icici prudential', 'INDHOTEL.NS': 'indian hotels',
+    'ICICIGI.NS': 'icici general', 'ICICILIFE.NS': 'icici life', 'INDHOTEL.NS': 'indian hotels',
     'INDUSTOWER.NS': 'indus towers', 'NAUKRI.NS': 'naukri', 'INDIGO.NS': 'indigo',
     'LICI.NS': 'lici', 'MARICO.NS': 'marico', 'MPHASIS.NS': 'mphasis',
     'MUTHOOTFIN.NS': 'muthoot finance', 'PAYTM.NS': 'paytm', 'PIIND.NS': 'pi industries',
     'PIDILITIND.NS': 'pidilite', 'SBICARD.NS': 'sbi card', 'SRF.NS': 'srf',
     'MOTHERSON.NS': 'motherson sumi', 'SIEMENS.NS': 'siemens', 'TATAPOWER.NS': 'tata power',
-    'TORNTPHARM.NS': 'torrent pharma', 'MCDOWELL-N.NS': 'united spirits', 'VEDL.NS': 'vedanta',
-    'ZOMATO.NS': 'zomato', 'PETRONET.NS': 'petronet', 'PGHH.NS': 'pg hygiene',
-    'POLYCAB.NS': 'polycab', 'ICICISENSX.NS': 'icici sensex', 'HAVELLS.NS': 'havells',
+    'TORNTPHARM.NS': 'torrent pharma', 'UNITDSPR.NS': 'united spirits', 'VEDL.NS': 'vedanta',
+    'ETERNAL.NS': 'eternal', 'PETRONET.NS': 'petronet', 'PGHH.NS': 'pg hygiene',
+    'POLYCAB.NS': 'polycab', 'HAVELLS.NS': 'havells',
     'CONCOR.NS': 'concor', 'IRCTC.NS': 'irctc', 'TRENT.NS': 'trent', 'TVSMOTOR.NS': 'tvs motor',
     'JUBLFOOD.NS': 'jubilant foodworks'
 }
-
-nse_holidays_2026 = {
-    pd.Timestamp("2026-01-26"),
-    pd.Timestamp("2026-03-03"),
-    pd.Timestamp("2026-03-26"),
-    pd.Timestamp("2026-03-31"),
-    pd.Timestamp("2026-04-03"),
-    pd.Timestamp("2026-04-14"),
-    pd.Timestamp("2026-05-01"),
-    pd.Timestamp("2026-05-28"),
-    pd.Timestamp("2026-06-26"),
-    pd.Timestamp("2026-09-14"),
-    pd.Timestamp("2026-10-02"),
-    pd.Timestamp("2026-10-20"),
-    pd.Timestamp("2026-11-10"),
-    pd.Timestamp("2026-11-24"),
-    pd.Timestamp("2026-12-25")
-}
-
-def get_next_trading_day(input_date):
-    next_day = input_date + timedelta(days=1)
-    while next_day.weekday() >= 5 or next_day in nse_holidays_2026:
-        next_day += timedelta(days=1)
-    return next_day
-
 
 # ==================== Technical Indicators ====================
 def compute_technical_indicators(df):
@@ -210,6 +175,7 @@ FEATURE_COLS = [
 
 # ==================== Main Prediction Loop ====================
 results = []
+return_evaluation_rows = []
 
 for ticker, company in ticker_to_company.items():
     try:
@@ -382,11 +348,28 @@ for ticker, company in ticker_to_company.items():
         y_pred_return = eval_model.predict(X_test)
         y_test_prices = close_test.values * (1 + y_test.values)
         y_pred_prices = close_test.values * (1 + y_pred_return)
-
-        mae = mean_absolute_error(y_test_prices, y_pred_prices)
-        mse = mean_squared_error(y_test_prices, y_pred_prices)
-        rmse = np.sqrt(mse)
-        r2 = r2_score(y_test_prices, y_pred_prices)
+        baseline_prices = close_test.values
+        evaluation_metrics = calculate_price_metrics(y_test_prices, y_pred_prices, baseline_prices)
+        return_metrics = calculate_return_metrics(y_test.values, y_pred_return)
+        mae = evaluation_metrics['model']['mae']
+        rmse = evaluation_metrics['model']['rmse']
+        mse = rmse ** 2
+        r2 = evaluation_metrics['model']['r2']
+        baseline_mae = evaluation_metrics['baseline']['mae']
+        baseline_rmse = evaluation_metrics['baseline']['rmse']
+        baseline_r2 = evaluation_metrics['baseline']['r2']
+        direction_accuracy = return_metrics['directional_accuracy']
+        return_r2 = return_metrics['r2']
+        for test_date, actual_return, predicted_return in zip(
+            train_df['Date'].iloc[split_idx:], y_test.values, y_pred_return
+        ):
+            if np.isfinite(actual_return) and np.isfinite(predicted_return):
+                return_evaluation_rows.append({
+                    'Date': pd.Timestamp(test_date).date(),
+                    'Ticker': ticker,
+                    'Actual_Return': float(actual_return),
+                    'Predicted_Return': float(predicted_return),
+                })
 
         # --- 9. Retrain on ALL data for the final production prediction ---
         if USE_XGBOOST:
@@ -452,7 +435,7 @@ for ticker, company in ticker_to_company.items():
         results.append({
             'Company': company,
             'Ticker': ticker,
-            'Prediction_Date': get_next_trading_day(latest_row.iloc[-1]['Date']),
+            'Prediction_Date': next_trading_day(latest_row.iloc[-1]['Date'].date()),
             'Predicted_Closing_Price': round(predicted_price, 2),
             'Predicted_Return_Pct': round(predicted_return * 100, 4),
             'Last_Close': last_close,
@@ -461,6 +444,13 @@ for ticker, company in ticker_to_company.items():
             'MSE': round(mse, 4),
             'RMSE': round(rmse, 4),
             'R2_Score': round(r2, 4),
+            'Baseline_MAE': round(baseline_mae, 4),
+            'Baseline_RMSE': round(baseline_rmse, 4),
+            'Baseline_R2_Score': round(baseline_r2, 4),
+            'Evaluation_Sample_Size': evaluation_metrics['sample_size'],
+            'Directional_Accuracy': round(direction_accuracy, 4),
+            'Return_R2_Score': round(return_r2, 4),
+            'Top5_Universe_Spread_Pct': 0.0,
             'Sentiment': sentiment_label,
             'Sentiment_Score': sentiment_score,
             'Model_Type': model_type,
@@ -468,7 +458,11 @@ for ticker, company in ticker_to_company.items():
             'Top_Features': top_features_str,
         })
 
-        print(f"  {ticker}: Predicted={predicted_price:.2f}, R2={r2:.4f}, CV_RMSE={avg_cv_rmse:.2f}")
+        print(
+            f"  {ticker}: Predicted={predicted_price:.2f}, price R2={r2:.4f}, "
+            f"return direction={direction_accuracy:.1f}%, return R2={return_r2:.4f}, "
+            f"CV_RMSE={avg_cv_rmse:.2f}"
+        )
 
     except Exception as e:
         print(f"Error processing {ticker}: {e}")
@@ -477,6 +471,20 @@ for ticker, company in ticker_to_company.items():
 
 # ==================== Save Results ====================
 final_df = pd.DataFrame(results)
+
+top5_spreads = []
+if return_evaluation_rows:
+    return_eval_df = pd.DataFrame(return_evaluation_rows)
+    for _, daily in return_eval_df.groupby('Date'):
+        if len(daily) >= 5:
+            top_five = daily.nlargest(5, 'Predicted_Return')
+            top5_spreads.append(
+                (top_five['Actual_Return'].mean() - daily['Actual_Return'].mean()) * 100
+            )
+top5_universe_spread_pct = float(np.mean(top5_spreads)) if top5_spreads else 0.0
+if not final_df.empty:
+    final_df['Top5_Universe_Spread_Pct'] = round(top5_universe_spread_pct, 4)
+print(f"Held-out return evaluation: mean Top-5 vs universe spread={top5_universe_spread_pct:+.4f}% per day")
 
 if final_df.empty:
     print("No results to save. Exiting.")
@@ -496,6 +504,13 @@ else:
                 "MSE" DOUBLE PRECISION,
                 "RMSE" DOUBLE PRECISION,
                 "R2_Score" DOUBLE PRECISION,
+                "Baseline_MAE" DOUBLE PRECISION,
+                "Baseline_RMSE" DOUBLE PRECISION,
+                "Baseline_R2_Score" DOUBLE PRECISION,
+                "Evaluation_Sample_Size" INTEGER,
+                "Directional_Accuracy" DOUBLE PRECISION,
+                "Return_R2_Score" DOUBLE PRECISION,
+                "Top5_Universe_Spread_Pct" DOUBLE PRECISION,
                 "Sentiment" TEXT,
                 "Sentiment_Score" DOUBLE PRECISION,
                 "Model_Type" TEXT,
@@ -506,7 +521,13 @@ else:
         """))
 
         # Add new columns to existing tables that were created before this update
-        for col_def in ['"Model_Type" TEXT', '"CV_RMSE" DOUBLE PRECISION', '"Top_Features" TEXT']:
+        for col_def in [
+            '"Model_Type" TEXT', '"CV_RMSE" DOUBLE PRECISION', '"Top_Features" TEXT',
+            '"Baseline_MAE" DOUBLE PRECISION', '"Baseline_RMSE" DOUBLE PRECISION',
+            '"Baseline_R2_Score" DOUBLE PRECISION', '"Evaluation_Sample_Size" INTEGER',
+            '"Directional_Accuracy" DOUBLE PRECISION', '"Return_R2_Score" DOUBLE PRECISION',
+            '"Top5_Universe_Spread_Pct" DOUBLE PRECISION',
+        ]:
             try:
                 conn.execute(text(f'ALTER TABLE final_analysis ADD COLUMN IF NOT EXISTS {col_def}'))
             except Exception:
@@ -516,13 +537,17 @@ else:
             INSERT INTO final_analysis (
                 "Company", "Ticker", "Prediction_Date",
                 "Predicted_Closing_Price", "Predicted_Return_Pct", "Last_Close", "Last_Close_Date",
-                "MAE", "MSE", "RMSE", "R2_Score", "Sentiment", "Sentiment_Score",
+                "MAE", "MSE", "RMSE", "R2_Score", "Baseline_MAE", "Baseline_RMSE",
+                "Baseline_R2_Score", "Evaluation_Sample_Size", "Sentiment", "Sentiment_Score",
+                "Directional_Accuracy", "Return_R2_Score", "Top5_Universe_Spread_Pct",
                 "Model_Type", "CV_RMSE", "Top_Features"
             )
             VALUES (
                 :company, :ticker, :prediction_date,
                 :predicted_closing_price, :predicted_return_pct, :last_close, :last_close_date,
-                :mae, :mse, :rmse, :r2_score, :sentiment, :sentiment_score,
+                :mae, :mse, :rmse, :r2_score, :baseline_mae, :baseline_rmse,
+                :baseline_r2_score, :evaluation_sample_size, :sentiment, :sentiment_score,
+                :directional_accuracy, :return_r2_score, :top5_universe_spread_pct,
                 :model_type, :cv_rmse, :top_features
             )
             ON CONFLICT ("Ticker", "Prediction_Date") DO UPDATE SET
@@ -535,6 +560,13 @@ else:
                 "MSE" = EXCLUDED."MSE",
                 "RMSE" = EXCLUDED."RMSE",
                 "R2_Score" = EXCLUDED."R2_Score",
+                "Baseline_MAE" = EXCLUDED."Baseline_MAE",
+                "Baseline_RMSE" = EXCLUDED."Baseline_RMSE",
+                "Baseline_R2_Score" = EXCLUDED."Baseline_R2_Score",
+                "Evaluation_Sample_Size" = EXCLUDED."Evaluation_Sample_Size",
+                "Directional_Accuracy" = EXCLUDED."Directional_Accuracy",
+                "Return_R2_Score" = EXCLUDED."Return_R2_Score",
+                "Top5_Universe_Spread_Pct" = EXCLUDED."Top5_Universe_Spread_Pct",
                 "Sentiment" = EXCLUDED."Sentiment",
                 "Sentiment_Score" = EXCLUDED."Sentiment_Score",
                 "Model_Type" = EXCLUDED."Model_Type",
@@ -557,6 +589,13 @@ else:
                 "mse": row['MSE'],
                 "rmse": row['RMSE'],
                 "r2_score": row['R2_Score'],
+                "baseline_mae": row['Baseline_MAE'],
+                "baseline_rmse": row['Baseline_RMSE'],
+                "baseline_r2_score": row['Baseline_R2_Score'],
+                "evaluation_sample_size": row['Evaluation_Sample_Size'],
+                "directional_accuracy": row['Directional_Accuracy'],
+                "return_r2_score": row['Return_R2_Score'],
+                "top5_universe_spread_pct": row['Top5_Universe_Spread_Pct'],
                 "sentiment": row['Sentiment'],
                 "sentiment_score": row['Sentiment_Score'],
                 "model_type": row['Model_Type'],

@@ -5,6 +5,7 @@ import time
 import re
 import requests
 import urllib.request
+from db_config import get_database_url, require_destructive_confirmation
 import urllib.parse
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
@@ -68,8 +69,10 @@ company_aliases = {
     "adani ports": ["adani ports", "adani ports and sez", "adaniports"],
     "abb": ["abb", "abb india"],
     "adani green": ["adani green", "adani green energy"],
+    "adani green energy": ["adani green energy", "adani green energy limited"],
     "adani power": ["adani power"],
     "ambuja cement": ["ambuja cement", "ambuja cements"],
+    "ambuja cements": ["ambuja cement", "ambuja cements"],
     "bajaj holdings": ["bajaj holdings", "bajaj holdings & investment"],
     "bank of baroda": ["bank of baroda", "bob"],
     "bpcl": ["bpcl", "bharat petroleum"],
@@ -80,17 +83,23 @@ company_aliases = {
     "bandhan bank": ["bandhan bank", "bandhan"],
     "biocon": ["biocon"],
     "cholamandalam": ["cholamandalam", "chola finance", "cholamandalam investment"],
+    "chola finance": ["chola finance", "cholamandalam investment"],
     "colgate": ["colgate", "colpal", "colgate palmolive"],
     "gail": ["gail", "gail india"],
     "godrej consumer": ["godrej consumer", "godrej consumer products", "godrejcp"],
     "icici lombard": ["icici lombard", "icicigi"],
+    "icici general": ["icici lombard", "icici general insurance"],
     "icici prudential": ["icici prudential", "icici prudential life", "icicipru"],
+    "icici life": ["icici life", "icici life insurance"],
     "indian hotels": ["indian hotels", "taj hotels", "indhotels"],
     "indus towers": ["indus towers"],
     "info edge": ["info edge", "naukri", "infoedge"],
+    "naukri": ["naukri", "info edge"],
     "indigo": ["indigo", "interglobe aviation"],
     "lic": ["lic", "life insurance corporation"],
+    "lici": ["lic", "life insurance corporation of india"],
     "ltimindtree": ["ltimindtree", "ltim", "lti mindtree"],
+    "ltm": ["ltm", "ltm limited", "ltimindtree"],
     "marico": ["marico"],
     "mphasis": ["mphasis"],
     "muthoot finance": ["muthoot finance", "muthoot"],
@@ -98,14 +107,17 @@ company_aliases = {
     "pi industries": ["pi industries", "piind"],
     "pidilite": ["pidilite", "pidilite industries"],
     "sbi cards": ["sbi cards", "sbi card", "sbi cards and payment"],
+    "sbi card": ["sbi cards", "sbi card", "sbi cards and payment services"],
     "srf": ["srf"],
     "motherson": ["motherson", "samvardhana motherson"],
+    "motherson sumi": ["motherson sumi", "samvardhana motherson"],
     "siemens": ["siemens"],
     "tata power": ["tata power"],
     "torrent pharma": ["torrent pharma", "torrent pharmaceuticals"],
     "united spirits": ["united spirits", "mcdowell", "mcdowell-n"],
     "vedanta": ["vedanta", "vedl"],
     "zomato": ["zomato"],
+    "eternal": ["eternal", "eternal limited", "zomato"],
     "petronet": ["petronet", "petronet lng"],
     "pg hygiene": ["pg hygiene", "p&g hygiene", "procter and gamble hygiene", "procter & gamble"],
     "polycab": ["polycab", "polycab india"],
@@ -115,6 +127,7 @@ company_aliases = {
     "trent": ["trent"],
     "tvs motor": ["tvs", "tvs motor"],
     "jubilant food": ["jubilant food", "jubilant foodworks", "domino's", "dominos"],
+    "jubilant foodworks": ["jubilant foodworks", "jubilant food works"],
     "icici sensex": ["icici sensex", "icicisensx", "icici securities"]
 }
 
@@ -171,31 +184,39 @@ company_search_terms = {
     "hal": 'Hindustan Aeronautics OR "HAL" shares OR defence',
     "dlf": 'DLF Limited stock OR shares',
     "adani ports": 'Adani Ports stock OR shares',
-    "abb": 'ABB India stock OR shares',
+    "abb": 'ABB India NSE stock OR shares',
     "adani green": 'Adani Green Energy stock OR shares',
+    "adani green energy": 'Adani Green Energy Limited stock OR shares',
     "adani power": 'Adani Power stock OR shares',
     "ambuja cement": 'Ambuja Cements stock OR shares',
+    "ambuja cements": 'Ambuja Cements stock OR shares',
     "bajaj holdings": 'Bajaj Holdings stock OR shares',
     "bank of baroda": 'Bank of Baroda stock OR shares',
     "bpcl": 'Bharat Petroleum OR BPCL stock OR shares',
     "bosch": 'Bosch Limited stock OR shares',
     "canara bank": 'Canara Bank stock OR shares',
-    "acc": 'ACC Cement OR "ACC Limited" stock OR shares',
+    "acc": 'ACC Limited NSE cement stock OR shares',
     "dmart": 'Avenue Supermarts OR DMart stock OR shares',
     "bandhan bank": 'Bandhan Bank stock OR shares',
     "biocon": 'Biocon stock OR shares',
     "cholamandalam": 'Cholamandalam Investment OR "Chola Finance" shares',
+    "chola finance": 'Cholamandalam Investment and Finance Company stock OR shares',
     "colgate": 'Colgate Palmolive India stock OR shares',
     "gail": 'GAIL India stock OR shares',
     "godrej consumer": 'Godrej Consumer Products stock OR shares',
     "icici lombard": 'ICICI Lombard stock OR shares',
-    "icici prudential": 'ICICI Prudential Life stock OR shares',
+    "icici general": 'ICICI Lombard General Insurance stock OR shares',
+    "icici prudential": 'ICICI Life Insurance Limited stock OR shares',
+    "icici life": 'ICICI Life Insurance Limited stock OR shares',
     "indian hotels": 'Indian Hotels OR "Taj Hotels" stock OR shares',
     "indus towers": 'Indus Towers stock OR shares',
     "info edge": 'Info Edge OR Naukri stock OR shares',
+    "naukri": 'Info Edge India Naukri stock OR shares',
     "indigo": 'InterGlobe Aviation OR IndiGo stock OR shares',
     "lic": 'Life Insurance Corporation OR "LIC" stock OR shares',
-    "ltimindtree": 'LTIMindtree stock OR shares',
+    "lici": 'Life Insurance Corporation of India LICI stock OR shares',
+    "ltimindtree": 'LTM Limited LTIMindtree stock OR shares',
+    "ltm": 'LTM Limited stock OR shares',
     "marico": 'Marico stock OR shares',
     "mphasis": 'Mphasis stock OR shares',
     "muthoot finance": 'Muthoot Finance stock OR shares',
@@ -203,14 +224,17 @@ company_search_terms = {
     "pi industries": 'PI Industries stock OR shares',
     "pidilite": 'Pidilite Industries stock OR shares',
     "sbi cards": 'SBI Cards stock OR shares',
+    "sbi card": 'SBI Cards and Payment Services stock OR shares',
     "srf": 'SRF Limited stock OR shares',
     "motherson": 'Samvardhana Motherson stock OR shares',
+    "motherson sumi": 'Samvardhana Motherson International stock OR shares',
     "siemens": 'Siemens India stock OR shares',
     "tata power": 'Tata Power stock OR shares',
     "torrent pharma": 'Torrent Pharmaceuticals stock OR shares',
-    "united spirits": 'United Spirits OR McDowell stock OR shares',
+    "united spirits": 'United Spirits UNITDSPR stock OR shares',
     "vedanta": 'Vedanta Limited stock OR shares',
-    "zomato": 'Zomato stock OR shares',
+    "zomato": 'Eternal Limited Zomato stock OR shares',
+    "eternal": 'Eternal Limited NSE stock OR shares',
     "petronet": 'Petronet LNG stock OR shares',
     "pg hygiene": 'Procter & Gamble Hygiene OR "PGHH" stock OR shares',
     "polycab": 'Polycab India stock OR shares',
@@ -220,7 +244,7 @@ company_search_terms = {
     "trent": 'Trent Limited OR "Trent" stock OR shares',
     "tvs motor": 'TVS Motor stock OR shares',
     "jubilant food": 'Jubilant FoodWorks stock OR shares',
-    "icici sensex": 'ICICI Securities OR ICICISENSX stock OR shares'
+    "jubilant foodworks": 'Jubilant FoodWorks Limited stock OR shares',
 }
 
 # Contextual guardrails for short or ambiguous symbols to reject false positives
@@ -289,7 +313,8 @@ def extract_and_sync_news():
 
     for idx, (company, query_term) in enumerate(company_search_terms.items(), 1):
         try:
-            encoded_query = urllib.parse.quote(query_term)
+            qualified_query = f'({query_term}) (NSE OR BSE OR share OR shares)'
+            encoded_query = urllib.parse.quote(qualified_query)
             rss_url = f"https://news.google.com/rss/search?q={encoded_query}&hl=en-IN&gl=IN&ceid=IN:en"
             req = urllib.request.Request(rss_url, headers=headers)
 
@@ -334,6 +359,7 @@ def extract_and_sync_news():
                         "Company": company.strip().lower(),
                         "Content": content,
                         "PublicationDate": pub_date_obj,
+                        "PublicationTimestamp": pub_date_obj,
                         "Source": source_name,
                         "Link": link
                     })
@@ -413,6 +439,7 @@ def extract_and_sync_news():
                                     "Company": company.strip().lower(),
                                     "Content": content,
                                     "PublicationDate": pub_date_obj,
+                                    "PublicationTimestamp": pub_date_obj,
                                     "Source": source_name,
                                     "Link": link
                                 })
@@ -427,18 +454,7 @@ def extract_and_sync_news():
         print(f"\nScraped {len(all_articles)} deduplicated articles across {len(set(a['Company'] for a in all_articles))} companies.")
         print("Syncing to database...")
 
-        DATABASE_URL = os.getenv("DATABASE_URL")
-        if not DATABASE_URL:
-            supabase_host = os.getenv("SUPABASE_DB_HOST")
-            supabase_port = os.getenv("SUPABASE_DB_PORT", "5432")
-            supabase_name = os.getenv("SUPABASE_DB_NAME", "postgres")
-            supabase_user = os.getenv("SUPABASE_DB_USER", "postgres")
-            supabase_password = os.getenv("SUPABASE_DB_PASSWORD")
-            supabase_sslmode = os.getenv("SUPABASE_DB_SSLMODE", "require")
-            DATABASE_URL = (
-                f"postgresql+psycopg2://{supabase_user}:{supabase_password}"
-                f"@{supabase_host}:{supabase_port}/{supabase_name}?sslmode={supabase_sslmode}"
-            )
+        DATABASE_URL = get_database_url()
 
         from sqlalchemy import create_engine, text
         engine = create_engine(DATABASE_URL, pool_pre_ping=True)
@@ -450,16 +466,19 @@ def extract_and_sync_news():
                     "Company" TEXT,
                     "Content" TEXT,
                     "PublicationDate" TIMESTAMP,
+                    "PublicationTimestamp" TIMESTAMPTZ,
                     "Source" TEXT,
                     "Link" TEXT,
                     UNIQUE ("Content", "Link")
                 )
             """))
+            conn.execute(text('ALTER TABLE "News" ADD COLUMN IF NOT EXISTS "CollectedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()'))
+            conn.execute(text('ALTER TABLE "News" ADD COLUMN IF NOT EXISTS "PublicationTimestamp" TIMESTAMPTZ'))
 
             # 2. Insert new articles
             insert_query = text("""
-                INSERT INTO "News" ("Company", "Content", "PublicationDate", "Source", "Link")
-                VALUES (:Company, :Content, :PublicationDate, :Source, :Link)
+                INSERT INTO "News" ("Company", "Content", "PublicationDate", "PublicationTimestamp", "Source", "Link")
+                VALUES (:Company, :Content, :PublicationDate, :PublicationTimestamp, :Source, :Link)
                 ON CONFLICT ("Content", "Link") DO NOTHING
             """)
 
@@ -467,6 +486,7 @@ def extract_and_sync_news():
                 conn.execute(insert_query, article)
 
             # 3. Retention: Delete anything older than 30 days
+            require_destructive_confirmation()
             conn.execute(text("""
                 DELETE FROM "News"
                 WHERE "PublicationDate" < NOW() - INTERVAL '30 days'
@@ -475,4 +495,4 @@ def extract_and_sync_news():
         print("Successfully synced to the 'News' table and cleared memory older than 30 days!")
 
 if __name__ == "__main__":
-    extract_and_sync_news()
+    extract_and_sync_news()
